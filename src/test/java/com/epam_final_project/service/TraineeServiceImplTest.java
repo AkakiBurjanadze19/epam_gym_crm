@@ -21,7 +21,6 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import javax.naming.AuthenticationException;
 import java.lang.reflect.Field;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -30,7 +29,6 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.verify;
@@ -43,8 +41,6 @@ public class TraineeServiceImplTest {
     private TraineeDao traineeDao;
     @Mock
     private TrainerDao trainerDao;
-    @Mock
-    private AuthService authService;
     @Mock
     private TraineeMapper traineeMapper;
     @Mock
@@ -116,39 +112,8 @@ public class TraineeServiceImplTest {
     }
 
     @Test
-    public void updateTrainee_shouldThrowException_whenCredentialsAreInvalid() throws AuthenticationException {
+    public void updateTrainee_shouldCallDaoUpdate_whenTraineeExists() {
         // Arrange
-        UpdateTraineeProfileRequestDto updated = new UpdateTraineeProfileRequestDto();
-        updated.setFirstName("John");
-        updated.setLastName("Smith");
-        updated.setDateOfBirth(LocalDate.of(2000, 1, 1));
-        updated.setAddress("Test Address");
-
-        when(authService.checkTraineeUsernameAndPassword(
-                "bla.bla",
-                "blabla"))
-                .thenReturn(false);
-
-        // Act & Assert
-        assertThrows(AuthenticationException.class, () -> {
-            traineeServiceImpl.updateTrainee(
-                    updated,
-                    "bla.bla",
-                    "blabla"
-            );
-        });
-
-        verify(traineeDao, never()).update(any(Trainee.class), any(Integer.class));
-    }
-
-    @Test
-    public void updateTrainee_shouldCallDaoUpdate_whenCredentialsAreValid() throws AuthenticationException {
-        // Arrange
-        when(authService.checkTraineeUsernameAndPassword(
-                "john.smith",
-                "password123"))
-                .thenReturn(true);
-
         UpdateTraineeProfileRequestDto request = new UpdateTraineeProfileRequestDto();
         request.setFirstName("John");
         request.setLastName("Smith");
@@ -168,72 +133,31 @@ public class TraineeServiceImplTest {
         when(traineeDao.findByUsername("john.smith")).thenReturn(Optional.of(trainee));
 
         // Act
-        traineeServiceImpl.updateTrainee(request, "john.smith", "password123");
+        traineeServiceImpl.updateTrainee(request, "john.smith");
 
         // Assert
         verify(traineeDao).update(any(Trainee.class), any(Integer.class));
     }
 
     @Test
-    public void deleteTrainee_shouldCallDaoDelete() throws AuthenticationException {
+    public void updateTrainee_shouldThrowException_whenTraineeNotFound() {
         // Arrange
-        Integer traineeId = 1;
+        UpdateTraineeProfileRequestDto request = new UpdateTraineeProfileRequestDto();
+        request.setFirstName("John");
+        request.setLastName("Smith");
 
-        when(authService.checkTraineeUsernameAndPassword(
-                "john.smith",
-                "password123"))
-                .thenReturn(true);
-
-        // Act
-        traineeServiceImpl.deleteTrainee(traineeId, "john.smith", "password123");
-
-        // Assert
-        verify(traineeDao).delete(traineeId);
-    }
-
-    @Test
-    public void deleteTrainee_shouldThrowExceptionWhenInvalidCredentials() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-
-        when(authService.checkTraineeUsernameAndPassword(
-                "john.smith",
-                "wrongpassword"))
-                .thenReturn(false);
+        when(traineeDao.findByUsername("nonexistent")).thenReturn(Optional.empty());
 
         // Act & Assert
-        assertThrows(AuthenticationException.class, () -> {
-            traineeServiceImpl.deleteTrainee(traineeId, "john.smith", "wrongpassword");
+        assertThrows(jakarta.persistence.EntityNotFoundException.class, () -> {
+            traineeServiceImpl.updateTrainee(request, "nonexistent");
         });
 
-        verify(traineeDao, never()).delete(traineeId);
+        verify(traineeDao, never()).update(any(Trainee.class), any(Integer.class));
     }
 
     @Test
-    public void selectTrainee_shouldReturnDaoResult() {
-        // Arrange
-        Trainee trainee = new Trainee();
-        trainee.setFirstName("John");
-        trainee.setLastName("Smith");
-        Integer traineeId = 867;
-
-        TraineeProfileDto traineeProfileDto = new TraineeProfileDto();
-        traineeProfileDto.setFirstName("John");
-        traineeProfileDto.setLastName("Smith");
-
-        when(traineeDao.findById(traineeId)).thenReturn(Optional.of(trainee));
-        when(traineeMapper.toDto(trainee)).thenReturn(traineeProfileDto);
-
-        // Act
-        Optional<TraineeProfileDto> result = traineeServiceImpl.selectTrainee(traineeId);
-
-        // Assert
-        assertNotNull(result.get().getFirstName());
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void selectTraineeByUsername_shouldReturnDaoResult() throws AuthenticationException {
+    public void selectTraineeByUsername_shouldReturnDaoResult() {
         // Arrange
         Trainee trainee = getTrainee();
 
@@ -241,12 +165,11 @@ public class TraineeServiceImplTest {
         traineeProfileDto.setFirstName("John");
         traineeProfileDto.setLastName("Smith");
 
-        when(authService.checkTraineeUsernameAndPassword(trainee.getUsername(), trainee.getPassword())).thenReturn(true);
         when(traineeDao.findByUsername(trainee.getUsername())).thenReturn(Optional.of(trainee));
         when(traineeMapper.toDto(trainee)).thenReturn(traineeProfileDto);
 
         // Act
-        Optional<TraineeProfileDto> foundTrainee = traineeServiceImpl.selectTraineeByUsername(trainee.getUsername(), trainee.getUsername(), trainee.getPassword());
+        Optional<TraineeProfileDto> foundTrainee = traineeServiceImpl.selectTraineeByUsername(trainee.getUsername());
 
         // Assert
         assertFalse(foundTrainee.isEmpty());
@@ -255,105 +178,12 @@ public class TraineeServiceImplTest {
     }
 
     @Test
-    public void changeTraineePassword_shouldInvokeTraineeDao_findById()
-            throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-
-        // Act
-        traineeServiceImpl.changeTraineePassword(
-                "new_password",
-                traineeId,
-                trainee.getUsername(),
-                trainee.getPassword()
-                );
-
-        // Assert
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void activateTrainee_shouldInvokeTraineeDao_findById() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-        trainee.setActive(true);
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-
-        // Act
-        traineeServiceImpl.activateTrainee(traineeId, trainee.getUsername(), trainee.getPassword());
-
-        // Assert
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void deActivateTrainee_shouldInvokeTraineeDao_findById() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-        trainee.setActive(false);
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-
-        // Act
-        traineeServiceImpl.deActivateTrainee(traineeId, trainee.getUsername(), trainee.getPassword());
-
-        // Assert
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void deActivateTrainee_shouldSetActiveToFalse() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-        trainee.setActive(true);
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-        when(traineeDao.findById(traineeId)).thenReturn(Optional.of(trainee));
-
-        // Act
-        traineeServiceImpl.deActivateTrainee(traineeId, trainee.getUsername(), trainee.getPassword());
-
-        // Assert
-        assertFalse(trainee.isActive());
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void deleteTraineeByUsername_shouldCallDao_deleteTraineeByUsername()
-            throws AuthenticationException {
+    public void deleteTraineeByUsername_shouldCallDao_deleteTraineeByUsername() {
         // Arrange
         Trainee trainee = getTrainee();
 
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-
         // Act
-        traineeServiceImpl.deleteTraineeByUsername(
-                trainee.getUsername(),
-                trainee.getUsername(),
-                trainee.getPassword()
-        );
+        traineeServiceImpl.deleteTraineeByUsername(trainee.getUsername());
 
         // Assert
         verify(traineeDao).deleteByUsername(trainee.getUsername());
@@ -452,61 +282,15 @@ public class TraineeServiceImplTest {
     }
 
     @Test
-    public void changeTraineePassword_shouldChangePassword() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-        String oldPassword = trainee.getPassword();
-        String newPassword = "newPassword123";
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                oldPassword))
-                .thenReturn(true);
-        when(traineeDao.findById(traineeId)).thenReturn(Optional.of(trainee));
-
-        // Act
-        traineeServiceImpl.changeTraineePassword(newPassword, traineeId, trainee.getUsername(), oldPassword);
-
-        // Assert
-        assertEquals(newPassword, trainee.getPassword());
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void activateTrainee_shouldSetActiveToTrue() throws AuthenticationException {
-        // Arrange
-        Integer traineeId = 1;
-        Trainee trainee = getTrainee();
-        trainee.setActive(false);
-
-        when(authService.checkTraineeUsernameAndPassword(
-                trainee.getUsername(),
-                trainee.getPassword()))
-                .thenReturn(true);
-        when(traineeDao.findById(traineeId)).thenReturn(Optional.of(trainee));
-
-        // Act
-        traineeServiceImpl.activateTrainee(traineeId, trainee.getUsername(), trainee.getPassword());
-
-        // Assert
-        assertTrue(trainee.isActive());
-        verify(traineeDao).findById(traineeId);
-    }
-
-    @Test
-    public void getTrainingsByUsernameAndCriteria_shouldCallDaoMethod() throws AuthenticationException {
+    public void getTrainingsByUsernameAndCriteria_shouldCallDaoMethod() {
         // Arrange
         String username = "john.smith";
         LocalDate fromDate = LocalDate.of(2026, 1, 1);
         LocalDate toDate = LocalDate.of(2026, 12, 31);
         String trainerName = "trainer";
         String trainingTypeName = "strength";
-        String authUsername = "john.smith";
-        String authPassword = "password123";
 
         List<Training> expectedTrainings = new ArrayList<>();
-        when(authService.checkTraineeUsernameAndPassword(authUsername, authPassword)).thenReturn(true);
         when(traineeDao.findTrainingsByUsernameAndCriteria(
                 username,
                 fromDate,
@@ -521,9 +305,7 @@ public class TraineeServiceImplTest {
                 fromDate,
                 toDate,
                 trainerName,
-                trainingTypeName,
-                authUsername,
-                authPassword);
+                trainingTypeName);
 
         // Assert
         assertEquals(expectedTrainings.size(), result.size());
@@ -533,6 +315,51 @@ public class TraineeServiceImplTest {
                 toDate,
                 trainerName,
                 trainingTypeName);
+    }
+
+    @Test
+    public void activateDeactivateTrainee_shouldActivate() {
+        // Arrange
+        String username = "john.smith";
+        Trainee trainee = getTrainee();
+        trainee.setActive(false);
+
+        when(traineeDao.findByUsername(username)).thenReturn(Optional.of(trainee));
+
+        // Act
+        traineeServiceImpl.activateDeactivateTrainee(username, true);
+
+        // Assert
+        assertTrue(trainee.isActive());
+        verify(traineeDao).findByUsername(username);
+    }
+
+    @Test
+    public void activateDeactivateTrainee_shouldDeactivate() {
+        // Arrange
+        String username = "john.smith";
+        Trainee trainee = getTrainee();
+        trainee.setActive(true);
+
+        when(traineeDao.findByUsername(username)).thenReturn(Optional.of(trainee));
+
+        // Act
+        traineeServiceImpl.activateDeactivateTrainee(username, false);
+
+        // Assert
+        assertFalse(trainee.isActive());
+        verify(traineeDao).findByUsername(username);
+    }
+
+    @Test
+    public void activateDeactivateTrainee_shouldThrowException_whenNotFound() {
+        // Arrange
+        when(traineeDao.findByUsername("nonexistent")).thenReturn(Optional.empty());
+
+        // Act & Assert
+        assertThrows(jakarta.persistence.EntityNotFoundException.class, () -> {
+            traineeServiceImpl.activateDeactivateTrainee("nonexistent", true);
+        });
     }
 
     private Trainee getTrainee() {

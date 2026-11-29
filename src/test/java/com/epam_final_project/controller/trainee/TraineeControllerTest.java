@@ -8,7 +8,6 @@ import com.epam_final_project.dto.trainee.response.TraineeRegistrationResponseDt
 import com.epam_final_project.dto.trainer.response.TrainerSummaryDto;
 import com.epam_final_project.service.TraineeService;
 import com.epam_final_project.service.TrainerService;
-import com.epam_final_project.service.AuthService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +17,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -39,9 +40,6 @@ public class TraineeControllerTest {
 
     @Mock
     private TrainerService trainerService;
-
-    @Mock
-    private AuthService authService;
 
     @InjectMocks
     private TraineeController traineeController;
@@ -111,11 +109,12 @@ public class TraineeControllerTest {
 
         traineeProfileDto.setTrainers(List.of(trainerSummaryDto));
 
-        when(traineeService.selectTraineeByUsername("John.Smith", "John.Smith", "secret")).thenReturn(Optional.of(traineeProfileDto));
+        when(traineeService.selectTraineeByUsername("John.Smith")).thenReturn(Optional.of(traineeProfileDto));
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken("John.Smith", null);
 
         mockMvc.perform(get("/api/trainees/John.Smith")
-                .param("username", "John.Smith")
-                .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk());
     }
 
@@ -136,11 +135,12 @@ public class TraineeControllerTest {
 
         traineeProfileDto.setTrainers(List.of(trainerSummaryDto));
 
-        when(traineeService.selectTraineeByUsername("John.Smith", "John.Smith", "secret")).thenReturn(Optional.of(traineeProfileDto));
+        when(traineeService.selectTraineeByUsername("John.Smith")).thenReturn(Optional.of(traineeProfileDto));
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken("John.Smith", null);
 
         mockMvc.perform(get("/api/trainees/John.Smith")
-                .param("username", "John.Smith")
-                .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.firstName").value("John"))
                 .andExpect(jsonPath("$.lastName").value("Smith"))
@@ -153,7 +153,6 @@ public class TraineeControllerTest {
     @Test
     public void updateTraineeProfileReturns200() throws Exception {
         String username = "John.Smith";
-        String password = "secret";
 
         UpdateTraineeProfileRequestDto request = new UpdateTraineeProfileRequestDto();
         request.setFirstName("Michael");
@@ -178,12 +177,13 @@ public class TraineeControllerTest {
 
         when(traineeService.updateTrainee(
                 any(UpdateTraineeProfileRequestDto.class),
-                eq(username),
-                eq(password))
+                eq(username))
         ).thenReturn(response);
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(put("/api/trainees/{username}", username)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk());
@@ -192,7 +192,6 @@ public class TraineeControllerTest {
     @Test
     public void updateTraineeProfileReturns200AndBody() throws Exception {
         String username = "John.Smith";
-        String password = "secret";
 
         UpdateTraineeProfileRequestDto request = new UpdateTraineeProfileRequestDto();
         request.setFirstName("Michael");
@@ -217,12 +216,13 @@ public class TraineeControllerTest {
 
         when(traineeService.updateTrainee(
                 any(UpdateTraineeProfileRequestDto.class),
-                eq(username),
-                eq(password))
+                eq(username))
         ).thenReturn(response);
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(put("/api/trainees/{username}", username)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
@@ -237,20 +237,17 @@ public class TraineeControllerTest {
     @Test
     public void deleteTraineeProfile_returns200() throws Exception {
         String traineeUsername = "John.Smith";
-        String username = "John.Smith";
-        String password = "secret";
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken(traineeUsername, null);
 
         mockMvc.perform(delete("/api/trainees/{username}", traineeUsername)
-                        .param("username", username)
-                        .param("password", password))
+                        .principal(authentication))
                 .andExpect(status().isOk());
     }
 
     @Test
     public void updateTraineeTrainerList_returns200() throws Exception {
         String traineeUsername = "John.Smith";
-        String username = "John.Smith";
-        String password = "secret";
 
         TrainerSummaryDto trainer1 = new TrainerSummaryDto();
         trainer1.setUsername("jane.trainer");
@@ -268,14 +265,13 @@ public class TraineeControllerTest {
 
         when(traineeService.updateTraineeTrainers(
                 eq(traineeUsername),
-                anyList(),
-                eq(username),
-                eq(password)
-        )).thenReturn(expectedTrainers);
+                anyList())
+        ).thenReturn(expectedTrainers);
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken(traineeUsername, null);
 
         mockMvc.perform(put("/api/trainees/{traineeUsername}/trainers", traineeUsername)
-                        .param("username", username)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("[\"jane.trainer\", \"bob.trainer\"]"))
                 .andExpect(status().isOk())
@@ -286,26 +282,13 @@ public class TraineeControllerTest {
     @Test
     public void activateDeactivateTrainee_returns200() throws Exception {
         String username = "John.Smith";
-        String authUsername = "John.Smith";
-        String password = "secret";
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
 
         mockMvc.perform(patch("/api/trainees/{username}/status", username)
-                        .param("username", authUsername)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"isActive\": true}"))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    public void changePassword_returns200() throws Exception {
-        String username = "John.Smith";
-        String oldPassword = "secret";
-        String newPassword = "newSecret";
-
-        mockMvc.perform(put("/api/trainees/{username}/password", username)
-                        .param("oldPassword", oldPassword)
-                        .param("newPassword", newPassword))
                 .andExpect(status().isOk());
     }
 
@@ -325,13 +308,14 @@ public class TraineeControllerTest {
         trainer2.setLastName("Smith");
         trainer2.setSpecialization("Cardio");
 
-        when(traineeService.selectTraineeByUsername(username, username, "secret")).thenReturn(Optional.of(new TraineeProfileDto()));
-        when(trainerService.getTrainersNotAssignedOnTraineeByTraineeUsername(username, username, "secret"))
+        when(traineeService.selectTraineeByUsername(username)).thenReturn(Optional.of(new TraineeProfileDto()));
+        when(trainerService.getTrainersNotAssignedOnTraineeByTraineeUsername(username))
                 .thenReturn(List.of(trainer1, trainer2));
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(get("/api/trainees/{username}/unassigned-trainers", username)
-                        .param("username", username)
-                        .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].username").value("jane.trainer"))
                 .andExpect(jsonPath("$[1].username").value("bob.trainer"));

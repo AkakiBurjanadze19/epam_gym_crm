@@ -9,7 +9,6 @@ import com.epam_final_project.dto.trainer.response.TrainerSummaryDto;
 import com.epam_final_project.dto.trainer.response.UpdateTrainerProfileResponseDto;
 import com.epam_final_project.service.TrainerService;
 import com.epam_final_project.service.TraineeService;
-import com.epam_final_project.service.AuthService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,6 +19,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 
 import java.util.List;
 import java.util.Optional;
@@ -41,9 +42,6 @@ public class TrainerControllerTest {
 
     @Mock
     private TraineeService traineeService;
-
-    @Mock
-    private AuthService authService;
 
     @InjectMocks
     private TrainerController trainerController;
@@ -110,18 +108,18 @@ public class TrainerControllerTest {
         trainerProfileDto.setSpecialization("Balance Training");
         trainerProfileDto.setActive(true);
 
-        when(trainerService.selectTrainerByUsername(username, username, "secret")).thenReturn(Optional.of(trainerProfileDto));
+        when(trainerService.selectTrainerByUsername(username)).thenReturn(Optional.of(trainerProfileDto));
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
 
         mockMvc.perform(get("/api/trainers/{username}", username)
-                .param("username", username)
-                .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk());
     }
 
     @Test
     public void updateTrainerProfile_returns200() throws Exception {
         String username = "Joel.Miller";
-        String password = "secret";
 
         UpdateTrainerProfileRequestDto request = new UpdateTrainerProfileRequestDto();
         request.setFirstName("Joel");
@@ -145,12 +143,13 @@ public class TrainerControllerTest {
 
         when(trainerService.updateTrainer(
                 any(UpdateTrainerProfileRequestDto.class),
-                eq(username),
-                eq(password)
+                eq(username)
         )).thenReturn(response);
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(put("/api/trainers/{username}", username)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
@@ -163,26 +162,13 @@ public class TrainerControllerTest {
     @Test
     public void activateDeactivateTrainer_returns200() throws Exception {
         String username = "Joel.Miller";
-        String authUsername = "Joel.Miller";
-        String password = "secret";
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
 
         mockMvc.perform(patch("/api/trainers/{username}/status", username)
-                        .param("username", authUsername)
-                        .param("password", password)
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"isActive\": true}"))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    public void changePassword_returns200() throws Exception {
-        String username = "Joel.Miller";
-        String oldPassword = "secret";
-        String newPassword = "newSecret";
-
-        mockMvc.perform(put("/api/trainers/{username}/password", username)
-                        .param("oldPassword", oldPassword)
-                        .param("newPassword", newPassword))
                 .andExpect(status().isOk());
     }
 }

@@ -22,10 +22,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.Optional;
 
-import javax.naming.AuthenticationException;
 import java.lang.reflect.Field;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -39,10 +39,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.argThat;
-import static org.mockito.Mockito.doNothing;
 
 @ExtendWith(MockitoExtension.class)
 public class TrainerServiceImplTest {
@@ -51,8 +49,6 @@ public class TrainerServiceImplTest {
     @Mock
     private TraineeDao traineeDao;
     @Mock
-    private AuthService authService;
-    @Mock
     private TrainingTypeDao trainingTypeDao;
     @Mock
     private TrainerMapper trainerMapper;
@@ -60,6 +56,8 @@ public class TrainerServiceImplTest {
     private TrainingMapper trainingMapper;
     @Mock
     private TraineeMapper traineeMapper;
+    @Mock
+    private PasswordEncoder passwordEncoder;
 
     private UsernameConflictChecker usernameConflictChecker;
 
@@ -70,6 +68,7 @@ public class TrainerServiceImplTest {
     public void setUp() {
         usernameConflictChecker = new UsernameConflictChecker(traineeDao, trainerDao);
         trainerServiceImpl.setUsernameConflictChecker(usernameConflictChecker);
+        trainerServiceImpl.setPasswordEncoder(passwordEncoder);
     }
 
     @Test
@@ -90,6 +89,7 @@ public class TrainerServiceImplTest {
         when(trainerMapper.toEntity(request)).thenReturn(trainer);
         when(trainingTypeDao.findByTrainingTypeName("Yoga")).thenReturn(Optional.of(trainingType));
         when(trainerDao.existsByUsername(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("encodedPassword");
 
         // Act
         trainerServiceImpl.createTrainer(request);
@@ -116,6 +116,7 @@ public class TrainerServiceImplTest {
         when(trainerMapper.toEntity(request)).thenReturn(trainer);
         when(trainingTypeDao.findByTrainingTypeName("Strength")).thenReturn(Optional.of(trainingType));
         when(trainerDao.existsByUsername(anyString())).thenReturn(false);
+        when(passwordEncoder.encode(anyString())).thenReturn("encodedPassword");
 
         // Act
         trainerServiceImpl.createTrainer(request);
@@ -127,7 +128,7 @@ public class TrainerServiceImplTest {
     }
 
     @Test
-    public void updateTrainer_shouldCallDaoUpdate() throws AuthenticationException {
+    public void updateTrainer_shouldCallDaoUpdate_whenTrainerExists() {
         // Arrange
         UpdateTrainerProfileRequestDto request = new UpdateTrainerProfileRequestDto();
         request.setFirstName("Joel");
@@ -140,68 +141,35 @@ public class TrainerServiceImplTest {
         trainer.setLastName("Miller");
         trainer.setTrainees(new ArrayList<>());
 
-        when(authService.checkTrainerUsernameAndPassword(
-                "Joel.Miller",
-                "newPassword"))
-                .thenReturn(true);
         when(trainerDao.findByUsername("Joel.Miller")).thenReturn(Optional.of(trainer));
 
         // Act
-        trainerServiceImpl.updateTrainer(request, "Joel.Miller", "newPassword");
+        trainerServiceImpl.updateTrainer(request, "Joel.Miller");
 
         // Assert
         verify(trainerDao).update(any(Trainer.class), any(Integer.class));
     }
 
     @Test
-    public void updateTrainer_shouldThrowExceptionWhenInvalidCredentials() throws AuthenticationException {
+    public void updateTrainer_shouldThrowException_whenTrainerNotFound() {
         // Arrange
         UpdateTrainerProfileRequestDto request = new UpdateTrainerProfileRequestDto();
         request.setFirstName("Joel");
         request.setLastName("Miller");
         request.setIsActive(true);
 
-        when(authService.checkTrainerUsernameAndPassword(
-                "Joel.Miller",
-                "wrongPassword"))
-                .thenReturn(false);
+        when(trainerDao.findByUsername("nonexistent")).thenReturn(Optional.empty());
 
         // Act & Assert
-        assertThrows(AuthenticationException.class, () -> {
-            trainerServiceImpl.updateTrainer(request, "Joel.Miller", "wrongPassword");
+        assertThrows(jakarta.persistence.EntityNotFoundException.class, () -> {
+            trainerServiceImpl.updateTrainer(request, "nonexistent");
         });
 
         verify(trainerDao, never()).update(any(Trainer.class), any(Integer.class));
     }
 
     @Test
-    public void selectTrainer_shouldReturnDaoResult() {
-        // Arrange
-        Integer trainerId = 10;
-        Trainer trainer = new Trainer();
-        trainer.setFirstName("John");
-        trainer.setLastName("Smith");
-        trainer.setUsername("john.smith");
-
-        TrainerSummaryDto trainerSummaryDto = new TrainerSummaryDto();
-        trainerSummaryDto.setFirstName("John");
-        trainerSummaryDto.setLastName("Smith");
-
-        when(trainerDao.findById(trainerId)).thenReturn(Optional.of(trainer));
-        when(trainerMapper.toDto(trainer)).thenReturn(trainerSummaryDto);
-
-        // Act
-        Optional<TrainerSummaryDto> result = trainerServiceImpl.selectTrainer(trainerId);
-
-        // Assert
-        assertTrue(result.isPresent());
-        assertEquals("John", result.get().getFirstName());
-        assertEquals("Smith", result.get().getLastName());
-        verify(trainerDao).findById(trainerId);
-    }
-
-    @Test
-    public void selectTrainerByUsername_shouldReturnDaoResult() throws AuthenticationException {
+    public void selectTrainerByUsername_shouldReturnDaoResult() {
         // Arrange
         Trainer trainer = new Trainer();
         trainer.setFirstName("Michael");
@@ -215,12 +183,11 @@ public class TrainerServiceImplTest {
         trainerProfileDto.setSpecialization("Yoga");
         trainerProfileDto.setActive(true);
 
-        when(authService.checkTrainerUsernameAndPassword(trainer.getUsername(), trainer.getPassword())).thenReturn(true);
         when(trainerDao.findByUsername(trainer.getUsername())).thenReturn(Optional.of(trainer));
         when(trainerMapper.toTrainerProfileDto(trainer)).thenReturn(trainerProfileDto);
 
         // Act
-        Optional<com.epam_final_project.dto.trainer.response.TrainerProfileDto> foundTrainer = trainerServiceImpl.selectTrainerByUsername(trainer.getUsername(), trainer.getUsername(), trainer.getPassword());
+        Optional<com.epam_final_project.dto.trainer.response.TrainerProfileDto> foundTrainer = trainerServiceImpl.selectTrainerByUsername(trainer.getUsername());
 
         // Assert
         assertFalse(foundTrainer.isEmpty());
@@ -293,36 +260,9 @@ public class TrainerServiceImplTest {
     }
 
     @Test
-    public void changeTrainerPassword_shouldChangePassword() throws AuthenticationException {
+    public void activateDeactivateTrainer_shouldActivate() {
         // Arrange
-        Integer trainerId = 1;
-        Trainer trainer = new Trainer();
-        trainer.setFirstName("John");
-        trainer.setLastName("Smith");
-        trainer.setUsername("john.smith");
-        trainer.setPassword("oldPassword");
-        trainer.setActive(true);
-
-        String newPassword = "newPassword123";
-
-        when(authService.checkTrainerUsernameAndPassword(
-                trainer.getUsername(),
-                "oldPassword"))
-                .thenReturn(true);
-        when(trainerDao.findById(trainerId)).thenReturn(Optional.of(trainer));
-
-        // Act
-        trainerServiceImpl.changeTrainerPassword(newPassword, trainerId, trainer.getUsername(), "oldPassword");
-
-        // Assert
-        assertEquals(newPassword, trainer.getPassword());
-        verify(trainerDao).findById(trainerId);
-    }
-
-    @Test
-    public void activateTrainer_shouldSetActiveToTrue() throws AuthenticationException {
-        // Arrange
-        Integer trainerId = 1;
+        String username = "john.smith";
         Trainer trainer = new Trainer();
         trainer.setFirstName("John");
         trainer.setLastName("Smith");
@@ -330,24 +270,20 @@ public class TrainerServiceImplTest {
         trainer.setPassword("password");
         trainer.setActive(false);
 
-        when(authService.checkTrainerUsernameAndPassword(
-                trainer.getUsername(),
-                trainer.getPassword()))
-                .thenReturn(true);
-        when(trainerDao.findById(trainerId)).thenReturn(Optional.of(trainer));
+        when(trainerDao.findByUsername(username)).thenReturn(Optional.of(trainer));
 
         // Act
-        trainerServiceImpl.activateTrainer(trainerId, trainer.getUsername(), trainer.getPassword());
+        trainerServiceImpl.activateDeactivateTrainer(username, true);
 
         // Assert
         assertTrue(trainer.isActive());
-        verify(trainerDao).findById(trainerId);
+        verify(trainerDao).findByUsername(username);
     }
 
     @Test
-    public void deActivateTrainer_shouldSetActiveToFalse() throws AuthenticationException {
+    public void activateDeactivateTrainer_shouldDeactivate() {
         // Arrange
-        Integer trainerId = 1;
+        String username = "john.smith";
         Trainer trainer = new Trainer();
         trainer.setFirstName("John");
         trainer.setLastName("Smith");
@@ -355,32 +291,36 @@ public class TrainerServiceImplTest {
         trainer.setPassword("password");
         trainer.setActive(true);
 
-        when(authService.checkTrainerUsernameAndPassword(
-                trainer.getUsername(),
-                trainer.getPassword()))
-                .thenReturn(true);
-        when(trainerDao.findById(trainerId)).thenReturn(Optional.of(trainer));
+        when(trainerDao.findByUsername(username)).thenReturn(Optional.of(trainer));
 
         // Act
-        trainerServiceImpl.deActivateTrainer(trainerId, trainer.getUsername(), trainer.getPassword());
+        trainerServiceImpl.activateDeactivateTrainer(username, false);
 
         // Assert
         assertFalse(trainer.isActive());
-        verify(trainerDao).findById(trainerId);
+        verify(trainerDao).findByUsername(username);
     }
 
     @Test
-    public void getTrainingsByUsernameAndCriteria_shouldCallDaoMethod() throws AuthenticationException {
+    public void activateDeactivateTrainer_shouldThrowException_whenNotFound() {
+        // Arrange
+        when(trainerDao.findByUsername("nonexistent")).thenReturn(Optional.empty());
+
+        // Act & Assert
+        assertThrows(jakarta.persistence.EntityNotFoundException.class, () -> {
+            trainerServiceImpl.activateDeactivateTrainer("nonexistent", true);
+        });
+    }
+
+    @Test
+    public void getTrainingsByUsernameAndCriteria_shouldCallDaoMethod() {
         // Arrange
         String trainerUsername = "john.smith";
         LocalDate fromDate = LocalDate.of(2026, 1, 1);
         LocalDate toDate = LocalDate.of(2026, 12, 31);
         String traineeName = "trainee";
-        String authUsername = "john.smith";
-        String authPassword = "password123";
 
         List<Training> expectedTrainings = new ArrayList<>();
-        when(authService.checkTrainerUsernameAndPassword(authUsername, authPassword)).thenReturn(true);
         when(trainerDao.findTrainingsByUsernameAndCriteria(
                 trainerUsername,
                 fromDate,
@@ -393,9 +333,7 @@ public class TrainerServiceImplTest {
                 trainerUsername,
                 fromDate,
                 toDate,
-                traineeName,
-                authUsername,
-                authPassword);
+                traineeName);
 
         // Assert
         assertEquals(expectedTrainings.size(), result.size());
@@ -407,11 +345,9 @@ public class TrainerServiceImplTest {
     }
 
     @Test
-    public void getTrainersNotAssignedOnTraineeByTraineeUsername_shouldCallDaoMethod() throws AuthenticationException {
+    public void getTrainersNotAssignedOnTraineeByTraineeUsername_shouldCallDaoMethod() {
         // Arrange
         String username = "john.smith";
-        String authUsername = "john.smith";
-        String authPassword = "password123";
         List<Trainer> expectedTrainers = new ArrayList<>();
         expectedTrainers.add(new Trainer());
 
@@ -419,13 +355,12 @@ public class TrainerServiceImplTest {
         trainerSummaryDto.setFirstName("Trainer");
         trainerSummaryDto.setLastName("One");
 
-        when(authService.checkTraineeUsernameAndPassword(authUsername, authPassword)).thenReturn(true);
         when(trainerDao.findTrainersNotAssignedOnTraineeByTraineeUsername(username))
                 .thenReturn(expectedTrainers);
         when(trainerMapper.toDto(any(Trainer.class))).thenReturn(trainerSummaryDto);
 
         // Act
-        List<TrainerSummaryDto> result = trainerServiceImpl.getTrainersNotAssignedOnTraineeByTraineeUsername(username, authUsername, authPassword);
+        List<TrainerSummaryDto> result = trainerServiceImpl.getTrainersNotAssignedOnTraineeByTraineeUsername(username);
 
         // Assert
         assertEquals(expectedTrainers.size(), result.size());

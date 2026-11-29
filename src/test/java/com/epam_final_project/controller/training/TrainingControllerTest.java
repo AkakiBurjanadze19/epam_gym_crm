@@ -16,12 +16,16 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -62,9 +66,12 @@ public class TrainingControllerTest {
         request.setTrainingDate(LocalDate.of(2024, 1, 15));
         request.setTrainingDuration(60);
 
+        doNothing().when(trainingService).createTraining(any(CreateTrainingRequestDto.class), eq("john.smith"));
+
+        Authentication authentication = new UsernamePasswordAuthenticationToken("john.smith", null);
+
         mockMvc.perform(post("/api/trainings")
-                        .param("username", "john.smith")
-                        .param("password", "secret")
+                        .principal(authentication)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk());
@@ -89,15 +96,15 @@ public class TrainingControllerTest {
                 "bob.trainer"
         );
 
-        when(traineeService.selectTraineeByUsername(username, username, "secret")).thenReturn(Optional.of(new com.epam_final_project.dto.trainee.response.TraineeProfileDto()));
+        when(traineeService.selectTraineeByUsername(username)).thenReturn(Optional.of(new com.epam_final_project.dto.trainee.response.TraineeProfileDto()));
         when(traineeService.getTrainingsByUsernameAndCriteria(
-                username, null, null, null, null,
-                username, "secret"))
+                eq(username), eq(null), eq(null), eq(null), eq(null)))
                 .thenReturn(List.of(response1, response2));
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(get("/api/trainings/trainee/{username}", username)
-                        .param("username", username)
-                        .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].trainingName").value("Morning Cardio"))
                 .andExpect(jsonPath("$[0].trainerName").value("jane.trainer"))
@@ -124,15 +131,15 @@ public class TrainingControllerTest {
                 "mary.trainee"
         );
 
-        when(trainerService.selectTrainerByUsername(username, username, "secret")).thenReturn(Optional.of(new com.epam_final_project.dto.trainer.response.TrainerProfileDto()));
+        when(trainerService.selectTrainerByUsername(username)).thenReturn(Optional.of(new com.epam_final_project.dto.trainer.response.TrainerProfileDto()));
         when(trainerService.getTrainingsByUsernameAndCriteria(
-                username, null, null, null,
-                username, "secret"))
+                eq(username), eq(null), eq(null), eq(null)))
                 .thenReturn(List.of(response1, response2));
 
+        Authentication authentication = new UsernamePasswordAuthenticationToken(username, null);
+
         mockMvc.perform(get("/api/trainings/trainer/{username}", username)
-                        .param("username", username)
-                        .param("password", "secret"))
+                        .principal(authentication))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].trainingName").value("Morning Cardio"))
                 .andExpect(jsonPath("$[0].traineeName").value("john.smith"))
