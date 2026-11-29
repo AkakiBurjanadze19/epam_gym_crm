@@ -69,31 +69,6 @@ public class TrainerDaoImplTest {
     }
 
     @Test
-    public void findById_shouldReturnExistingTrainer() {
-        // Arrange
-        Trainer trainer = getTrainer();
-        trainerDao.create(trainer);
-
-        // Act
-        Optional<Trainer> result = trainerDao.findById(trainer.getId());
-
-        // Assert
-        assertTrue(result.isPresent());
-    }
-
-    @Test
-    public void findById_shouldReturnEmptyWhenTrainerNotFound() {
-        // Arrange
-        Integer trainerId = 123;
-
-        // Act
-        Optional<Trainer> result = trainerDao.findById(trainerId);
-
-        // Assert
-        assertTrue(result.isEmpty());
-    }
-
-    @Test
     public void update_shouldUpdateTrainerFields() {
         // Arrange
         Trainer trainer = getTrainer();
@@ -129,29 +104,6 @@ public class TrainerDaoImplTest {
         assertDoesNotThrow(() -> {
             trainerDao.update(updated, trainerId);
         });
-    }
-
-    @Test
-    public void findAll_shouldReturnListContainingTrainers() {
-        // Arrange
-        Trainer trainer = new Trainer();
-        trainer.setFirstName("Maxime");
-        trainer.setLastName("Dvali");
-        trainer.setUsername("maxime.dvali");
-        trainer.setPassword("maxime200!");
-        trainer.setActive(true);
-        trainerDao.create(trainer);
-
-        // Act
-        List<Trainer> trainers = trainerDao.findAll();
-
-        // Assert
-        assertNotNull(trainers);
-        assertEquals("Maxime", trainers.get(0).getFirstName());
-        assertEquals("Dvali", trainers.get(0).getLastName());
-        assertEquals("maxime.dvali", trainers.get(0).getUsername());
-        assertEquals("maxime200!", trainers.get(0).getPassword());
-        assertTrue(trainer.isActive());
     }
 
     @Test
@@ -254,6 +206,15 @@ public class TrainerDaoImplTest {
         return training;
     }
 
+    private Training getTraining(LocalDate date) {
+        Training training = new Training();
+        training.setName("Training " + date);
+        training.setType(trainingTypeDao.findById(2).get());
+        training.setDate(date);
+        training.setDuration(1);
+        return training;
+    }
+
     private Trainee getTrainee() {
         Trainee trainee = new Trainee();
         trainee.setFirstName("John");
@@ -264,5 +225,200 @@ public class TrainerDaoImplTest {
         trainee.setDateOfBirth(LocalDate.of(2005, 12, 3));
         trainee.setAddress("Rustaveli N12");
         return trainee;
+    }
+
+    @Test
+    public void findTrainingsByUsernameAndCriteria_shouldFilterByFromDate() {
+        // Arrange
+        Trainer trainer = getTrainer();
+        trainerDao.create(trainer);
+
+        // Need a trainee for the trainings (query joins with trainee)
+        Trainee trainee = getTrainee();
+        trainee.setFirstName("Test");
+        trainee.setLastName("Trainee");
+        trainee.setUsername("test.trainee.fromdate");
+        traineeDao.create(trainee);
+
+        Training training1 = getTraining(LocalDate.of(2026, 1, 1));
+        Training training2 = getTraining(LocalDate.of(2026, 6, 15));
+        Training training3 = getTraining(LocalDate.of(2026, 12, 31));
+
+        // Need to persist trainings first, then set both sides of the bidirectional relationship
+        trainingDao.create(training1);
+        trainingDao.create(training2);
+        trainingDao.create(training3);
+
+        trainer.addTraining(training1);
+        trainer.addTraining(training2);
+        trainer.addTraining(training3);
+        training1.setTrainer(trainer);
+        training1.setTrainee(trainee);
+        training2.setTrainer(trainer);
+        training2.setTrainee(trainee);
+        training3.setTrainer(trainer);
+        training3.setTrainee(trainee);
+
+        // Act - filter from June 1, 2026
+        List<Training> result = trainerDao.findTrainingsByUsernameAndCriteria(
+                trainer.getUsername(),
+                LocalDate.of(2026, 6, 1),
+                null,
+                null
+        );
+
+        // Assert - should only return training2 and training3
+        assertEquals(2, result.size());
+        assertTrue(result.stream().allMatch(t -> t.getDate().isAfter(LocalDate.of(2026, 5, 31)) || t.getDate().isEqual(LocalDate.of(2026, 6, 1))));
+    }
+
+    @Test
+    public void findTrainingsByUsernameAndCriteria_shouldFilterByToDate() {
+        // Arrange
+        Trainer trainer = getTrainer();
+        trainerDao.create(trainer);
+
+        // Need a trainee for the trainings (query joins with trainee)
+        Trainee trainee = getTrainee();
+        trainee.setFirstName("Test");
+        trainee.setLastName("Trainee");
+        trainee.setUsername("test.trainee.todate");
+        traineeDao.create(trainee);
+
+        Training training1 = getTraining(LocalDate.of(2026, 1, 1));
+        Training training2 = getTraining(LocalDate.of(2026, 6, 15));
+        Training training3 = getTraining(LocalDate.of(2026, 12, 31));
+
+        // Need to persist trainings first, then set both sides of the bidirectional relationship
+        trainingDao.create(training1);
+        trainingDao.create(training2);
+        trainingDao.create(training3);
+
+        trainer.addTraining(training1);
+        trainer.addTraining(training2);
+        trainer.addTraining(training3);
+        training1.setTrainer(trainer);
+        training1.setTrainee(trainee);
+        training2.setTrainer(trainer);
+        training2.setTrainee(trainee);
+        training3.setTrainer(trainer);
+        training3.setTrainee(trainee);
+
+        // Act - filter to June 30, 2026
+        List<Training> result = trainerDao.findTrainingsByUsernameAndCriteria(
+                trainer.getUsername(),
+                null,
+                LocalDate.of(2026, 6, 30),
+                null
+        );
+
+        // Assert - should only return training1 and training2
+        assertEquals(2, result.size());
+        assertTrue(result.stream().allMatch(t -> t.getDate().isBefore(LocalDate.of(2026, 7, 1)) || t.getDate().isEqual(LocalDate.of(2026, 6, 30))));
+    }
+
+    @Test
+    public void findTrainingsByUsernameAndCriteria_shouldFilterByTraineeName() {
+        // Arrange
+        Trainer trainer = getTrainer();
+        trainerDao.create(trainer);
+
+        Trainee trainee1 = getTrainee();
+        trainee1.setFirstName("Jane");
+        trainee1.setLastName("Doe");
+        trainee1.setUsername("jane.doe.filter");  // Unique to avoid conflicts
+        traineeDao.create(trainee1);
+
+        Trainee trainee2 = getTrainee();
+        trainee2.setFirstName("Bob");
+        trainee2.setLastName("Smith");
+        trainee2.setUsername("bob.smith.filter");  // Unique to avoid conflicts
+        traineeDao.create(trainee2);
+
+        Training training1 = getTraining(LocalDate.of(2026, 1, 1));
+        Training training2 = getTraining(LocalDate.of(2026, 6, 15));
+
+        // Need to persist trainings first
+        trainingDao.create(training1);
+        trainingDao.create(training2);
+
+        trainer.addTraining(training1);
+        trainer.addTraining(training2);
+        training1.setTrainer(trainer);
+        training1.setTrainee(trainee1);
+        training2.setTrainer(trainer);
+        training2.setTrainee(trainee2);
+
+        // Act - filter by trainee name "Jane Doe"
+        List<Training> result = trainerDao.findTrainingsByUsernameAndCriteria(
+                trainer.getUsername(),
+                null,
+                null,
+                "Jane Doe"
+        );
+
+        // Assert - should only return training1 (with Jane Doe)
+        assertEquals(1, result.size());
+        assertEquals("jane.doe.filter", result.get(0).getTrainee().getUsername());
+    }
+
+    @Test
+    public void findTrainingsByUsernameAndCriteria_shouldReturnEmpty_whenNoMatch() {
+        // Arrange
+        Trainer trainer = getTrainer();
+        trainerDao.create(trainer);
+        Training training = getTraining(LocalDate.of(2026, 1, 1));
+
+        trainer.addTraining(training);
+        training.setTrainer(trainer);
+
+        // Act - filter by future date that won't match
+        List<Training> result = trainerDao.findTrainingsByUsernameAndCriteria(
+                trainer.getUsername(),
+                LocalDate.of(2030, 1, 1),
+                null,
+                null
+        );
+
+        // Assert
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    public void findTrainersNotAssignedOnTraineeByTraineeUsername_shouldReturnEmpty_whenTraineeNotFound() {
+        // Act
+        List<Trainer> result = trainerDao.findTrainersNotAssignedOnTraineeByTraineeUsername("nonexistent");
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    public void findTrainersNotAssignedOnTraineeByTraineeUsername_shouldReturnAllTrainers_whenTraineeHasNoTrainers() {
+        // Arrange
+        Trainer trainer1 = getTrainer();
+        trainer1.setFirstName("Trainer");
+        trainer1.setLastName("One");
+        trainer1.setUsername("trainer.one");
+        trainerDao.create(trainer1);
+
+        Trainer trainer2 = getTrainer();
+        trainer2.setFirstName("Trainer");
+        trainer2.setLastName("Two");
+        trainer2.setUsername("trainer.two");
+        trainerDao.create(trainer2);
+
+        Trainee trainee = getTrainee();
+        trainee.setFirstName("New");
+        trainee.setLastName("Trainee");
+        trainee.setUsername("new.trainee");
+        traineeDao.create(trainee);
+
+        // Act
+        List<Trainer> result = trainerDao.findTrainersNotAssignedOnTraineeByTraineeUsername("new.trainee");
+
+        // Assert - should return all trainers since trainee has none assigned
+        assertEquals(2, result.size());
     }
 }

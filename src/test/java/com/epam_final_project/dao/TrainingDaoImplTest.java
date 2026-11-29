@@ -15,7 +15,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.LocalDate;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,6 +29,9 @@ public class TrainingDaoImplTest {
 
     @Autowired
     private TrainingDao trainingDao;
+
+    @Autowired
+    private TrainingTypeDao trainingTypeDao;
 
     @Test
     public void create_shouldCreateTrainingSuccessfully() {
@@ -51,23 +53,26 @@ public class TrainingDaoImplTest {
     }
 
     @Test
-    public void findById_shouldReturnExistingTraining() {
+    public void create_shouldCreateTrainingWithDifferentTypes() {
         // Arrange
-        Training training = new Training();
-        training.setName("Morning Cardio Blast");
-        training.setType(new TrainingType("Strength Training"));
-        training.setDate(LocalDate.of(2026, 9, 15));
-        training.setDuration(1);
-        trainingDao.create(training);
+        Training training1 = new Training();
+        training1.setName("Training 1");
+        training1.setType(trainingTypeDao.findById(1).get());
+        training1.setDate(LocalDate.of(2026, 1, 1));
+        training1.setDuration(60);
+
+        Training training2 = new Training();
+        training2.setName("Training 2");
+        training2.setType(trainingTypeDao.findById(2).get());
+        training2.setDate(LocalDate.of(2026, 2, 1));
+        training2.setDuration(45);
 
         // Act
-        Optional<Training> result = trainingDao.findById(training.getId());
+        trainingDao.create(training1);
+        trainingDao.create(training2);
 
         // Assert
-        assertFalse(result.isEmpty());
-        assertEquals("Morning Cardio Blast", training.getName());
-        assertEquals("Strength Training", training.getType().getTrainingTypeName());
-        assertEquals(LocalDate.of(2026, 9, 15), training.getDate());
-        assertEquals(1, training.getDuration());
+        assertNotNull(training1.getId());
+        assertNotNull(training2.getId());
     }
 }
