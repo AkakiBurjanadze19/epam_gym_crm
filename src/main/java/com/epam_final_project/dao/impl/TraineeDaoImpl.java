@@ -54,21 +54,6 @@ public class TraineeDaoImpl implements TraineeDao {
     }
 
     @Override
-    public Optional<Trainee> findById(Integer traineeId) {
-        log.info("selecting trainee with id {}", traineeId);
-        return Optional.ofNullable(em.find(Trainee.class, traineeId));
-    }
-
-    @Override
-    public List<Trainee> findAll() {
-        String jpql = "SELECT t FROM Trainee t";
-
-        TypedQuery<Trainee> query = em.createQuery(jpql, Trainee.class);
-
-        return query.getResultList();
-    }
-
-    @Override
     public Optional<Trainee> findByUsername(String username) {
         String jpql = "SELECT t FROM Trainee t WHERE t.username = :username";
 

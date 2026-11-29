@@ -17,7 +17,6 @@ import com.epam_final_project.dto.training.response.TrainerTrainingResponseDto;
 import com.epam_final_project.mapper.TraineeMapper;
 import com.epam_final_project.mapper.TrainerMapper;
 import com.epam_final_project.mapper.TrainingMapper;
-import com.epam_final_project.service.AuthService;
 import com.epam_final_project.service.TrainerService;
 import com.epam_final_project.util.UsernameAndPasswordGenerator;
 import com.epam_final_project.util.UsernameConflictChecker;
@@ -25,9 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import javax.naming.AuthenticationException;
 import jakarta.persistence.EntityNotFoundException;
 import java.time.LocalDate;
 import java.util.List;
@@ -39,12 +38,12 @@ public class TrainerServiceImpl implements TrainerService {
     private TrainerDao trainerDao;
     private TraineeDao traineeDao;
     private TrainingTypeDao trainingTypeDao;
-    private AuthService authService;
     private TrainerMapper trainerMapper;
     private TrainingMapper trainingMapper;
     private TraineeMapper traineeMapper;
     private UsernameConflictChecker usernameConflictChecker;
     private BusinessMetrics businessMetrics;
+    private PasswordEncoder passwordEncoder;
 
     @Autowired
     public void setTrainerDao(TrainerDao trainerDao) {
@@ -54,11 +53,6 @@ public class TrainerServiceImpl implements TrainerService {
     @Autowired
     public void setTraineeDao(TraineeDao traineeDao) {
         this.traineeDao = traineeDao;
-    }
-
-    @Autowired
-    public void setAuthService(AuthService authService) {
-        this.authService = authService;
     }
 
     @Autowired
@@ -91,6 +85,11 @@ public class TrainerServiceImpl implements TrainerService {
         this.businessMetrics = businessMetrics;
     }
 
+    @Autowired
+    public void setPasswordEncoder(PasswordEncoder passwordEncoder) {
+        this.passwordEncoder = passwordEncoder;
+    }
+
     @Override
     @Transactional
     public TrainerRegistrationResponseDto createTrainer(CreateTrainerRequest request) {
@@ -107,14 +106,23 @@ public class TrainerServiceImpl implements TrainerService {
 
         generateUsernameAndPassword(trainer);
 
+        // Store plain password for response
+        String plainPassword = trainer.getPassword();
+
+        // Encode password with BCrypt before saving
+        trainer.setPassword(passwordEncoder.encode(plainPassword));
+
         trainerDao.create(trainer);
 
         if (businessMetrics != null) {
             businessMetrics.incrementTrainerRegistrations();
         }
 
-        return new TrainerRegistrationResponseDto(trainer.getUsername(), trainer.getPassword());
+        // Return the plain password for the registration response
+        return new TrainerRegistrationResponseDto(trainer.getUsername(), plainPassword);
     }
+
+
 
     private TrainingType getTrainingType(CreateTrainerRequest request) {
         String specializationName = request.getSpecialization();
@@ -166,13 +174,9 @@ public class TrainerServiceImpl implements TrainerService {
     @Transactional
     public UpdateTrainerProfileResponseDto updateTrainer(
             UpdateTrainerProfileRequestDto request,
-            String username,
-            String password
-    ) throws AuthenticationException {
+            String username
+    ) {
         log.info("updating trainer with username {} with updated trainer: {}", username, request);
-        if (!authService.checkTrainerUsernameAndPassword(username, password)) {
-            throw new AuthenticationException("invalid credentials");
-        }
 
         Optional<Trainer> foundTrainer = trainerDao.findByUsername(username);
         if (foundTrainer.isEmpty()) {
@@ -215,20 +219,7 @@ public class TrainerServiceImpl implements TrainerService {
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public Optional<TrainerSummaryDto> selectTrainer(Integer trainerId) {
-        log.info("selecting trainer with id {}", trainerId);
-        return trainerDao
-                .findById(trainerId)
-                .map(trainerMapper::toDto);
-    }
-
-    @Override
-    public Optional<TrainerProfileDto> selectTrainerByUsername(String username, String authUsername, String authPassword)
-            throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(authUsername, authPassword)) {
-            throw new AuthenticationException("invalid credentials");
-        }
+    public Optional<TrainerProfileDto> selectTrainerByUsername(String username) {
         return trainerDao
                 .findByUsername(username)
                 .map(trainerMapper::toTrainerProfileDto);
@@ -236,61 +227,7 @@ public class TrainerServiceImpl implements TrainerService {
 
     @Override
     @Transactional
-    public void changeTrainerPassword(
-            String updatedPassword,
-            Integer trainerId,
-            String username,
-            String password
-    ) throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(username, password)) {
-            throw new AuthenticationException("invalid credentials");
-        }
-
-        Optional<Trainer> foundTrainer = trainerDao.findById(trainerId);
-
-        foundTrainer.ifPresent(trainer -> {
-            trainer.setPassword(updatedPassword);
-        });
-    }
-
-    @Override
-    @Transactional
-    public void activateTrainer(Integer trainerId, String username, String password)
-            throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(username, password)) {
-            throw new AuthenticationException("invalid credentials provided");
-        }
-
-        Optional<Trainer> foundTrainer = trainerDao.findById(trainerId);
-
-        foundTrainer.ifPresent(trainer -> {
-            trainer.setActive(true);
-        });
-    }
-
-    @Override
-    @Transactional
-    public void deActivateTrainer(Integer trainerId, String username, String password)
-            throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(username, password)) {
-            throw new AuthenticationException("invalid credentials");
-        }
-
-        Optional<Trainer> foundTrainer = trainerDao.findById(trainerId);
-
-        foundTrainer.ifPresent(trainer -> {
-            trainer.setActive(false);
-        });
-    }
-
-    @Override
-    @Transactional
-    public void activateDeactivateTrainer(String username, boolean isActive, String authUsername, String authPassword)
-            throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(authUsername, authPassword)) {
-            throw new AuthenticationException("invalid credentials");
-        }
-
+    public void activateDeactivateTrainer(String username, boolean isActive) {
         Optional<Trainer> foundTrainer = trainerDao.findByUsername(username);
         if (foundTrainer.isEmpty()) {
             throw new EntityNotFoundException("Trainer not found: " + username);
@@ -306,13 +243,8 @@ public class TrainerServiceImpl implements TrainerService {
             String trainerUsername,
             LocalDate fromDate,
             LocalDate toDate,
-            String traineeName,
-            String authUsername,
-            String authPassword
-    ) throws AuthenticationException {
-        if (!authService.checkTrainerUsernameAndPassword(authUsername, authPassword)) {
-            throw new AuthenticationException("invalid credentials");
-        }
+            String traineeName
+    ) {
         return trainerDao.findTrainingsByUsernameAndCriteria(
                 trainerUsername, fromDate, toDate, traineeName)
                 .stream()
@@ -322,14 +254,7 @@ public class TrainerServiceImpl implements TrainerService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<TrainerSummaryDto> getTrainersNotAssignedOnTraineeByTraineeUsername(
-            String username,
-            String authUsername,
-            String authPassword
-    ) throws AuthenticationException {
-        if (!authService.checkTraineeUsernameAndPassword(authUsername, authPassword)) {
-            throw new AuthenticationException("invalid credentials");
-        }
+    public List<TrainerSummaryDto> getTrainersNotAssignedOnTraineeByTraineeUsername(String username) {
         return trainerDao
                 .findTrainersNotAssignedOnTraineeByTraineeUsername(username)
                 .stream()

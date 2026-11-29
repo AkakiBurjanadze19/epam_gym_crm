@@ -12,8 +12,6 @@ public interface TraineeDao {
     void create(Trainee trainee);
     void update(Trainee updatedTrainee, Integer traineeId);
     void delete(Integer traineeId);
-    Optional<Trainee> findById(Integer traineeId);
-    List<Trainee> findAll();
     Optional<Trainee> findByUsername(String username);
     void deleteByUsername(String username) throws EntityNotFoundException;
     List<Training> findTrainingsByUsernameAndCriteria(

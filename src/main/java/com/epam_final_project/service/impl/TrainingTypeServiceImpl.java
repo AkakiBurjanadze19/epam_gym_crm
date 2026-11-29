@@ -6,6 +6,7 @@ import com.epam_final_project.dto.trainingtype.response.TrainingTypeResponseDto;
 import com.epam_final_project.mapper.TrainingTypeMapper;
 import com.epam_final_project.service.TrainingTypeService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +36,7 @@ public class TrainingTypeServiceImpl implements TrainingTypeService {
 
     @Override
     @Transactional(readOnly = true)
+    @Cacheable("trainingTypes")
     public List<TrainingTypeResponseDto> getAllTrainingTypes() {
         return trainingTypeDao
                 .findAll()

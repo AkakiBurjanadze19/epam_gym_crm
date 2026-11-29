@@ -8,9 +8,7 @@ import com.epam_final_project.domain.Trainee;
 import com.epam_final_project.domain.Trainer;
 import com.epam_final_project.domain.Training;
 import com.epam_final_project.dto.training.request.CreateTrainingRequestDto;
-import com.epam_final_project.dto.TrainingDto;
 import com.epam_final_project.mapper.TrainingMapper;
-import com.epam_final_project.service.AuthService;
 import com.epam_final_project.service.TrainingService;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
@@ -19,9 +17,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import javax.naming.AuthenticationException;
-import java.util.Optional;
-
 @Service
 public class TrainingServiceImpl implements TrainingService {
     private static final Logger log = LoggerFactory.getLogger(TrainingServiceImpl.class);
@@ -29,7 +24,6 @@ public class TrainingServiceImpl implements TrainingService {
     private TraineeDao traineeDao;
     private TrainerDao trainerDao;
     private TrainingMapper trainingMapper;
-    private AuthService authService;
     private BusinessMetrics businessMetrics;
 
     @Autowired
@@ -53,32 +47,23 @@ public class TrainingServiceImpl implements TrainingService {
     }
 
     @Autowired
-    public void setAuthService(AuthService authService) {
-        this.authService = authService;
-    }
-
-    @Autowired
     public void setBusinessMetrics(BusinessMetrics businessMetrics) {
         this.businessMetrics = businessMetrics;
     }
 
     @Override
     @Transactional
-    public void createTraining(CreateTrainingRequestDto request, String authUsername, String authPassword)
-            throws AuthenticationException {
-        // Validate credentials - either trainee or trainer must authenticate
-        boolean traineeValid = authService.checkTraineeUsernameAndPassword(authUsername, authPassword);
-        boolean trainerValid = authService.checkTrainerUsernameAndPassword(authUsername, authPassword);
-
-        if (!traineeValid && !trainerValid) {
-            throw new AuthenticationException("invalid credentials");
-        }
-
-        log.info("creating training for trainee: {}, trainer: {}", request.getTraineeUsername(), request.getTrainerUsername());
+    public void createTraining(CreateTrainingRequestDto request, String authUsername) {
+        log.info("creating training for trainee: {}, trainer: {} by user: {}",
+                request.getTraineeUsername(), request.getTrainerUsername(), authUsername);
 
         Trainee trainee = getTrainee(request);
-
         Trainer trainer = getTrainer(request);
+
+        // Authorization check: only the trainee or trainer can create training for themselves
+        if (!authUsername.equals(trainee.getUsername()) && !authUsername.equals(trainer.getUsername())) {
+            throw new SecurityException("Unauthorized: can only create training for yourself");
+        }
 
         Training training = trainingMapper.toEntity(request);
         training.setTrainee(trainee);
@@ -128,14 +113,5 @@ public class TrainingServiceImpl implements TrainingService {
         if (training.getDuration() <= 0) {
             throw new IllegalArgumentException("training duration must be a positive number");
         }
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public Optional<TrainingDto> selectTraining(Integer trainingId) {
-        log.info("selecting training with id {}", trainingId);
-        return trainingDao
-                .findById(trainingId)
-                .map(trainingMapper::toDto);
     }
 }

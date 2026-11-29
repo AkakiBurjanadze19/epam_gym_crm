@@ -7,7 +7,6 @@ import jakarta.persistence.PersistenceContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
-import java.util.Optional;
 
 @Repository
 public class TrainingDaoImpl implements TrainingDao {
@@ -19,11 +18,5 @@ public class TrainingDaoImpl implements TrainingDao {
     @Override
     public void create(Training training) {
         em.persist(training);
-    }
-
-    @Override
-    public Optional<Training> findById(Integer trainingId) {
-        log.info("selecting training with id {}", trainingId);
-        return Optional.ofNullable(em.find(Training.class, trainingId));
     }
 }

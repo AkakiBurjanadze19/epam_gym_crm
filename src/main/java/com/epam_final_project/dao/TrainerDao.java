@@ -10,8 +10,6 @@ import java.util.Optional;
 public interface TrainerDao {
     void create(Trainer trainer);
     void update(Trainer updatedTrainer, Integer trainerId);
-    Optional<Trainer> findById(Integer trainerId);
-    List<Trainer> findAll();
     Optional<Trainer> findByUsername(String username);
     List<Training> findTrainingsByUsernameAndCriteria(
             String trainerUsername,

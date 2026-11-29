@@ -43,20 +43,6 @@ public class TrainerDaoImpl implements TrainerDao {
     }
 
     @Override
-    public Optional<Trainer> findById(Integer trainerId) {
-        log.info("select trainer with id {}", trainerId);
-        return Optional.ofNullable(em.find(Trainer.class, trainerId));
-    }
-
-    @Override
-    public List<Trainer> findAll() {
-        String jpql = "SELECT t FROM Trainer t";
-        TypedQuery<Trainer> query = em.createQuery(jpql, Trainer.class);
-
-        return query.getResultList();
-    }
-
-    @Override
     public Optional<Trainer> findByUsername(String username) {
         String jpql = "SELECT t FROM Trainer t WHERE t.username = :username";
 
@@ -79,8 +65,14 @@ public class TrainerDaoImpl implements TrainerDao {
 
         Root<Training> training = query.from(Training.class);
 
-        Join<Training, Trainer> trainer = training.join("trainer", JoinType.LEFT);
-        Join<Training, Trainee> trainee = training.join("trainee", JoinType.LEFT);
+        // Eagerly fetch associations to avoid N+1 queries (same pattern as TraineeDaoImpl)
+        training.fetch("trainee");
+        training.fetch("trainer");
+        training.fetch("type");
+
+        Join<Training, Trainer> trainer = training.join("trainer");
+        Join<Training, Trainee> trainee = training.join("trainee");
+        Join<Training, com.epam_final_project.domain.TrainingType> trainingType = training.join("type");
 
         List<Predicate> predicates = new ArrayList<>();
 
