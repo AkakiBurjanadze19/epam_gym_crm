@@ -7,9 +7,6 @@ import lombok.Setter;
 @Getter
 @Setter
 public class ChangeLoginRequestDto {
-    @NotBlank(message = "username is required")
-    private String username;
-
     @NotBlank(message = "Old password is required")
     private String oldPassword;
 
