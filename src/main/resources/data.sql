@@ -1,6 +1,5 @@
--- Use TRUNCATE CASCADE to handle foreign key dependencies
--- This will also truncate dependent tables (trainers, trainings, etc.)
-TRUNCATE TABLE training_types RESTART IDENTITY CASCADE;
+-- Use DELETE for H2 compatibility (TRUNCATE with RESTART IDENTITY CASCADE not supported in H2)
+DELETE FROM training_types;
 
 INSERT INTO training_types (id, training_type_name) VALUES (1, 'Functional Training');
 INSERT INTO training_types (id, training_type_name) VALUES (2, 'Mobility Training');
