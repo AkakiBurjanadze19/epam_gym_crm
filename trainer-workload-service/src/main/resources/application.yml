@@ -1,0 +1,90 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: trainer-workload-service
+  datasource:
+    url: jdbc:h2:mem:trainerworkload;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.H2Dialect
+  sql:
+    init:
+      mode: always
+  # Spring Boot's ObjectMapper (no custom bean). Both values are Boot's defaults, stated on purpose: inbound
+  # notifications are read tolerantly (fields added by a newer main app are ignored) and error timestamps are
+  # ISO-8601 strings.
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: false
+    serialization:
+      write-dates-as-timestamps: false
+  # H2 web console: only for a plain local run (no profile, http://localhost:8083/h2-console, local
+  # connections only). Disabled under the 'docker' profile (see the end of this file).
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+eureka:
+  client:
+    service-url:
+      # Eureka requires HTTP Basic: http://user:password@host:8761/eureka/ (Compose builds it from EUREKA_USERNAME/EUREKA_PASSWORD)
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+    fetch-registry: true
+    register-with-eureka: true
+  instance:
+    prefer-ip-address: true
+    instance-id: ${spring.application.name}:${spring.application.instance_id:${random.value}}
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:?JWT_SECRET environment variable is required}
+    expiration: 86400000
+    service-username: trainer-workload-service
+    service-password: ${APP_JWT_SERVICE_PASSWORD:?APP_JWT_SERVICE_PASSWORD environment variable is required}
+
+# Actuator: health (status only), info and prometheus. They are public in the security chain
+# (WorkloadSecurityConfig), so nothing else is exposed here; the chain also denies any other actuator path.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+logging:
+  level:
+    com.epam_final_project.trainerworkload: DEBUG
+    org.springframework.security: INFO
+    # INFO, not DEBUG: at DEBUG Spring MVC logs request/response bodies
+    org.springframework.web: INFO
+  pattern:
+    level: "%5p [${spring.application.name:},%X{transactionId:-}]"
+
+---
+# Docker Compose (SPRING_PROFILES_ACTIVE=docker): no H2 web console in the container
+spring:
+  config:
+    activate:
+      on-profile: docker
+  h2:
+    console:
+      enabled: false
