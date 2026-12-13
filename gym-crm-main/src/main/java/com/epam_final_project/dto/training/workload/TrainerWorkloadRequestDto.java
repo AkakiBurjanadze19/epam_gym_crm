@@ -1,0 +1,48 @@
+package com.epam_final_project.dto.training.workload;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import java.time.LocalDate;
+
+public record TrainerWorkloadRequestDto(
+        // ID of the training in the main app. Optional: when present, ADD/DELETE are matched by it and
+        // repeated deliveries are idempotent; when absent, a DELETE matches by trainer, date and duration.
+        @JsonProperty("trainingId")
+        Long trainingId,
+
+        @JsonProperty("trainerUsername")
+        @NotBlank(message = "Trainer username is required")
+        String trainerUsername,
+
+        @JsonProperty("trainerFirstName")
+        @NotBlank(message = "Trainer first name is required")
+        String trainerFirstName,
+
+        @JsonProperty("trainerLastName")
+        @NotBlank(message = "Trainer last name is required")
+        String trainerLastName,
+
+        @JsonProperty("isActive")
+        @NotNull(message = "Active status is required")
+        Boolean isActive,
+
+        @JsonProperty("trainingDate")
+        @NotNull(message = "Training date is required")
+        LocalDate trainingDate,
+
+        @JsonProperty("trainingDuration")
+        @NotNull(message = "Training duration is required")
+        @Positive(message = "Training duration must be positive")
+        Integer trainingDuration,
+
+        @JsonProperty("actionType")
+        @NotNull(message = "Action type is required")
+        ActionType actionType
+) {
+    public enum ActionType {
+        ADD,
+        DELETE
+    }
+}
