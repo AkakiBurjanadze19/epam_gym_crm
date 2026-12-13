@@ -1,4 +1,48 @@
 services:
+  eureka-server:
+    build:
+      context: ./gym-crm-eureka-server
+      dockerfile: Dockerfile
+    container_name: gym-crm-eureka
+    ports:
+      - "127.0.0.1:8761:8761" # loopback only: the registry is internal
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      EUREKA_USERNAME: ${EUREKA_USERNAME:?EUREKA_USERNAME must be set in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?EUREKA_PASSWORD must be set in .env}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8761/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - gym-crm-network
+
+  trainer-workload-service:
+    build:
+      context: .
+      dockerfile: trainer-workload-service/Dockerfile
+    container_name: gym-crm-workload
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      APP_JWT_SERVICE_PASSWORD: ${APP_JWT_SERVICE_PASSWORD}
+      EUREKA_URL: http://${EUREKA_USERNAME:?EUREKA_USERNAME must be set in .env}:${EUREKA_PASSWORD:?EUREKA_PASSWORD must be set in .env}@eureka-server:8761/eureka/
+    ports:
+      - "127.0.0.1:8083:8083" # loopback only: internal service, called by the app through Eureka
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8083/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - gym-crm-network
+
   postgres:
     image: postgres:16-alpine
     container_name: gym-crm-postgres
@@ -20,20 +64,27 @@ services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: gym-crm-main/Dockerfile
     container_name: gym-crm-app
     environment:
       SPRING_PROFILES_ACTIVE: dev
       DB_URL: jdbc:postgresql://postgres:5432/gymcrm
       DB_USERNAME: gymcrm_user
       DB_PASSWORD: gymcrm_pass
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      EUREKA_URL: http://${EUREKA_USERNAME:?EUREKA_USERNAME must be set in .env}:${EUREKA_PASSWORD:?EUREKA_PASSWORD must be set in .env}@eureka-server:8761/eureka/
+      WORKLOAD_SERVICE_URL: http://trainer-workload-service:8083
     ports:
       - "8085:8085"
     depends_on:
       postgres:
         condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      trainer-workload-service:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8085/actuator/health/liveness"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8085/actuator/health/readiness"]
       interval: 30s
       timeout: 10s
       retries: 3
