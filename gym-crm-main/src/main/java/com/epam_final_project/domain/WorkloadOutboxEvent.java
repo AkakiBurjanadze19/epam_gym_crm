@@ -69,6 +69,10 @@ public class WorkloadOutboxEvent {
     @Column(name = "sent_at")
     private LocalDateTime sentAt;
 
+    /** X-Transaction-ID of the request that caused the event; sent as the message's {@code transactionId} property. */
+    @Column(name = "transaction_id", length = 64)
+    private String transactionId;
+
     @PrePersist
     protected void onCreate() {
         createdAt = LocalDateTime.now();

@@ -1,10 +1,8 @@
 package com.epam_final_project.integration;
 
-import com.epam_final_project.client.WorkloadServiceClient;
 import com.epam_final_project.domain.WorkloadOutboxEvent;
 import com.epam_final_project.dto.training.request.CreateTrainingRequestDto;
-import com.epam_final_project.dto.training.workload.TrainerWorkloadRequestDto;
-import com.epam_final_project.exception.WorkloadServiceException;
+import com.epam_final_project.messaging.WorkloadMessagePublisher;
 import com.epam_final_project.repository.WorkloadOutboxRepository;
 import com.epam_final_project.scheduler.WorkloadOutboxProcessor;
 import com.epam_final_project.service.TrainingService;
@@ -18,6 +16,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
+import org.springframework.jms.UncategorizedJmsException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -41,7 +40,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Transactional outbox against a real (H2) database and the real security filter chain. Only the
- * HTTP side ({@link WorkloadServiceClient}) is mocked: transactions, commits and rollbacks are real.
+ * broker side ({@link WorkloadMessagePublisher}) is mocked: transactions, commits and rollbacks are real.
+ * The publisher itself is tested against an embedded broker in {@code WorkloadMessagePublisherTest}.
  */
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
@@ -74,7 +74,7 @@ class WorkloadOutboxIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @MockBean
-    private WorkloadServiceClient workloadServiceClient;
+    private WorkloadMessagePublisher messagePublisher;
 
     private String trainee;
     private String traineeToken;
@@ -90,19 +90,19 @@ class WorkloadOutboxIntegrationTest {
         assignTrainers("[\"" + trainer + "\"]").andExpect(status().isOk());
     }
 
-    // ------------------------------------------------------------- immediate delivery
+    // ------------------------------------------------------------- immediate publish after commit
 
     @Test
-    void createTraining_shouldWriteOneOutboxRow_andDeliverItAfterCommit() throws Exception {
+    void createTraining_shouldWriteOneOutboxRow_andPublishItAfterCommit() throws Exception {
         List<String> observations = new ArrayList<>();
         doAnswer(invocation -> {
-            TrainerWorkloadRequestDto request = invocation.getArgument(0);
+            WorkloadOutboxEvent request = invocation.getArgument(0);
             // Called outside any transaction, and the training is already committed (visible
             // from another connection)
             observations.add("tx active: " + TransactionSynchronizationManager.isActualTransactionActive());
-            observations.add("training committed: " + countTrainings(request.trainingId()));
+            observations.add("training committed: " + countTrainings(request.getTrainingId()));
             return null;
-        }).when(workloadServiceClient).sendWorkloadData(any());
+        }).when(messagePublisher).publishWithCircuitBreaker(any());
 
         createTraining(LocalDate.of(2024, 1, 15), 60).andExpect(status().isOk());
 
@@ -113,14 +113,15 @@ class WorkloadOutboxIntegrationTest {
         assertEquals(WorkloadOutboxEvent.OutboxStatus.SENT, row.getStatus());
         assertEquals(0, row.getRetryCount());
         assertNotNull(row.getSentAt());
+        assertNotNull(row.getTransactionId(), "the request's X-Transaction-ID travels with the message");
         assertEquals(1, countTrainings(row.getTrainingId()));
-        verify(workloadServiceClient, times(1)).sendWorkloadData(argThatTraining(row.getTrainingId()));
-        verify(workloadServiceClient, never()).deliver(any());
+        verify(messagePublisher, times(1)).publishWithCircuitBreaker(argThatTraining(row.getTrainingId()));
+        verify(messagePublisher, never()).publish(any());
         assertEquals(List.of("tx active: false", "training committed: 1"), observations);
     }
 
     @Test
-    void createTraining_shouldNeitherDeliverNorKeepARow_whenTheTransactionRollsBack() {
+    void createTraining_shouldNeitherPublishNorKeepARow_whenTheTransactionRollsBack() {
         CreateTrainingRequestDto request = new CreateTrainingRequestDto(
                 trainee, trainer, "Rolled back", LocalDate.of(2024, 1, 16), 45);
 
@@ -137,13 +138,13 @@ class WorkloadOutboxIntegrationTest {
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM trainings t JOIN users u ON u.id = t.trainer_id WHERE u.username = ?",
                 Integer.class, trainer));
-        verifyNoInteractions(workloadServiceClient);
+        verifyNoInteractions(messagePublisher);
     }
 
     @Test
-    void transientDeliveryFailure_shouldLeaveRowPendingForTheProcessor() throws Exception {
-        doThrow(new WorkloadServiceException("Workload service returned 503 SERVICE_UNAVAILABLE", 503, null))
-                .when(workloadServiceClient).sendWorkloadData(any());
+    void brokerUnreachable_shouldLeaveRowPendingForTheProcessor() throws Exception {
+        doThrow(new UncategorizedJmsException("Could not connect to broker URL: tcp://activemq:61616"))
+                .when(messagePublisher).publishWithCircuitBreaker(any());
         LocalDateTime before = LocalDateTime.now();
 
         createTraining(LocalDate.of(2024, 1, 17), 30).andExpect(status().isOk());
@@ -151,28 +152,16 @@ class WorkloadOutboxIntegrationTest {
         WorkloadOutboxEvent row = single(outboxRowsFor(trainer));
         assertEquals(WorkloadOutboxEvent.OutboxStatus.PENDING, row.getStatus());
         assertEquals(0, row.getRetryCount(), "the immediate attempt is not a processor retry");
-        assertTrue(row.getErrorMessage().contains("503"));
+        assertTrue(row.getErrorMessage().contains("Could not connect to broker"));
         // not due for the processor before one interval has passed
         assertTrue(row.getNextAttemptAt().isAfter(before.plusMinutes(59)));
         assertEquals(1, countTrainings(row.getTrainingId()), "the training is saved anyway");
     }
 
     @Test
-    void permanentDeliveryFailure_shouldMarkRowFailedImmediately() throws Exception {
-        doThrow(new WorkloadServiceException("Workload service returned 400 BAD_REQUEST", 400, null))
-                .when(workloadServiceClient).sendWorkloadData(any());
-
-        createTraining(LocalDate.of(2024, 1, 18), 30).andExpect(status().isOk());
-
-        WorkloadOutboxEvent row = single(outboxRowsFor(trainer));
-        assertEquals(WorkloadOutboxEvent.OutboxStatus.FAILED, row.getStatus());
-        assertTrue(row.getErrorMessage().startsWith("Rejected by workload service"));
-    }
-
-    @Test
-    void openCircuit_shouldSkipDeliveryAndLeaveRowPending() throws Exception {
-        doThrow(CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("workloadService")))
-                .when(workloadServiceClient).sendWorkloadData(any());
+    void openCircuit_shouldSkipPublishAndLeaveRowPending() throws Exception {
+        doThrow(CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("workloadMessaging")))
+                .when(messagePublisher).publishWithCircuitBreaker(any());
 
         createTraining(LocalDate.of(2024, 1, 19), 30).andExpect(status().isOk());
 
@@ -191,17 +180,17 @@ class WorkloadOutboxIntegrationTest {
         Long third = savePendingDueEvent(103L);
         List<String> observations = new ArrayList<>();
         doAnswer(invocation -> {
-            TrainerWorkloadRequestDto request = invocation.getArgument(0);
-            if (request.trainingId() == 103L) {
+            WorkloadOutboxEvent request = invocation.getArgument(0);
+            if (request.getTrainingId() == 103L) {
                 // the earlier updates are already committed while the batch is still running
                 observations.add("tx active: " + TransactionSynchronizationManager.isActualTransactionActive());
                 observations.add("committed SENT: " + jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM workload_outbox_events WHERE id IN (?, ?) AND status = 'SENT'",
                         Integer.class, first, second));
-                throw new WorkloadServiceException("Workload service returned 500", 500, null);
+                throw new UncategorizedJmsException("broker connection lost");
             }
             return null;
-        }).when(workloadServiceClient).deliver(any());
+        }).when(messagePublisher).publish(any());
 
         processor.processPendingEvents();
 
@@ -211,20 +200,7 @@ class WorkloadOutboxIntegrationTest {
         assertEquals(WorkloadOutboxEvent.OutboxStatus.PENDING, failed.getStatus());
         assertEquals(1, failed.getRetryCount());
         assertEquals(List.of("tx active: false", "committed SENT: 2"), observations);
-        verify(workloadServiceClient, never()).sendWorkloadData(any());
-    }
-
-    @Test
-    void processor_permanentRejection_shouldMarkEventFailed() {
-        Long id = savePendingDueEvent(201L);
-        doThrow(new WorkloadServiceException("Workload service returned 422", 422, null))
-                .when(workloadServiceClient).deliver(any());
-
-        processor.processPendingEvents();
-
-        WorkloadOutboxEvent row = reload(id);
-        assertEquals(WorkloadOutboxEvent.OutboxStatus.FAILED, row.getStatus());
-        assertTrue(row.getErrorMessage().startsWith("Rejected by workload service"));
+        verify(messagePublisher, never()).publishWithCircuitBreaker(any());
     }
 
     // ------------------------------------------------------------- trainee deletion
@@ -238,7 +214,7 @@ class WorkloadOutboxIntegrationTest {
         List<Long> trainingIds = outboxRowsFor(trainer).stream().map(WorkloadOutboxEvent::getTrainingId).toList();
         assertEquals(2, trainingIds.size());
         assertEquals(2, countTrainerTraineeLinks());
-        clearInvocations(workloadServiceClient);
+        clearInvocations(messagePublisher);
 
         mockMvc.perform(delete("/api/trainees/" + trainee).header("Authorization", "Bearer " + traineeToken))
                 .andExpect(status().isOk());
@@ -255,7 +231,7 @@ class WorkloadOutboxIntegrationTest {
                 .toList();
         assertEquals(trainingIds, deletes.stream().map(WorkloadOutboxEvent::getTrainingId).sorted().toList());
         deletes.forEach(e -> assertEquals(WorkloadOutboxEvent.OutboxStatus.SENT, e.getStatus()));
-        verify(workloadServiceClient, times(2)).sendWorkloadData(any());
+        verify(messagePublisher, times(2)).publishWithCircuitBreaker(any());
     }
 
     @Test
@@ -327,9 +303,9 @@ class WorkloadOutboxIntegrationTest {
                 WHERE u.username = ?""", Integer.class, trainee);
     }
 
-    private static TrainerWorkloadRequestDto argThatTraining(Long trainingId) {
-        return argThat(request -> trainingId.equals(request.trainingId())
-                && request.actionType() == TrainerWorkloadRequestDto.ActionType.ADD);
+    private static WorkloadOutboxEvent argThatTraining(Long trainingId) {
+        return argThat(event -> trainingId.equals(event.getTrainingId())
+                && event.getActionType() == WorkloadOutboxEvent.ActionType.ADD);
     }
 
     private static String uniqueLastName() {

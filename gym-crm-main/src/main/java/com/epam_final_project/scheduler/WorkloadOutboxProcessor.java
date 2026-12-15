@@ -1,11 +1,9 @@
 package com.epam_final_project.scheduler;
 
-import com.epam_final_project.client.WorkloadServiceClient;
 import com.epam_final_project.domain.WorkloadOutboxEvent;
-import com.epam_final_project.exception.WorkloadServiceException;
-import com.epam_final_project.outbox.WorkloadOutbox;
-import com.epam_final_project.repository.WorkloadOutboxRepository;
+import com.epam_final_project.messaging.WorkloadMessagePublisher;
 import com.epam_final_project.metrics.BusinessMetrics;
+import com.epam_final_project.repository.WorkloadOutboxRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,15 +16,17 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * Re-delivers workload notifications that the immediate after-commit delivery could not send.
+ * Publishes to ActiveMQ the workload notifications that the immediate after-commit publish could not send
+ * (broker down, circuit open).
  * <p>
  * Each PENDING event gets up to {@code app.outbox.processor.max-retries} attempts. After a failed
  * attempt the next one is delayed exponentially: base interval, then x2 each time, capped at
  * {@code app.outbox.processor.max-backoff}. With the defaults (30 s base, 30 min cap, 10 attempts)
- * an event survives a workload-service outage of about 2 hours before it is marked FAILED.
- * A permanent rejection (400, 404, 409, 422) marks the event FAILED at once.
+ * an event survives a broker outage of about 2 hours before it is marked FAILED. An outage of the
+ * workload service itself doesn't concern the outbox any more: the broker keeps the message until a
+ * consumer takes it.
  * <p>
- * Deliberately not {@code @Transactional}: no DB connection is held during the HTTP calls, and every
+ * Deliberately not {@code @Transactional}: no DB connection is held while talking to the broker, and every
  * status update commits on its own, so a failure later in the batch can't undo earlier ones.
  */
 @Component
@@ -35,7 +35,7 @@ public class WorkloadOutboxProcessor {
     private static final Logger log = LoggerFactory.getLogger(WorkloadOutboxProcessor.class);
 
     private final WorkloadOutboxRepository outboxRepository;
-    private final WorkloadServiceClient workloadServiceClient;
+    private final WorkloadMessagePublisher messagePublisher;
     private final BusinessMetrics businessMetrics;
     private final int maxRetries;
     private final int batchSize;
@@ -44,14 +44,14 @@ public class WorkloadOutboxProcessor {
 
     public WorkloadOutboxProcessor(
             WorkloadOutboxRepository outboxRepository,
-            WorkloadServiceClient workloadServiceClient,
+            WorkloadMessagePublisher messagePublisher,
             BusinessMetrics businessMetrics,
             @Value("${app.outbox.processor.max-retries:10}") int maxRetries,
             @Value("${app.outbox.processor.batch-size:50}") int batchSize,
             @Value("${app.outbox.processor.interval:30000}") long baseBackoffMs,
             @Value("${app.outbox.processor.max-backoff:1800000}") long maxBackoffMs) {
         this.outboxRepository = outboxRepository;
-        this.workloadServiceClient = workloadServiceClient;
+        this.messagePublisher = messagePublisher;
         this.businessMetrics = businessMetrics;
         this.maxRetries = maxRetries;
         this.batchSize = batchSize;
@@ -85,16 +85,16 @@ public class WorkloadOutboxProcessor {
 
     private void processEvent(WorkloadOutboxEvent event, LocalDateTime now) {
         try {
-            // The raw call, not sendWorkloadData(): the processor does its own backoff, and while the
-            // circuit is open it must still probe the service at the scheduled attempts.
-            workloadServiceClient.deliver(WorkloadOutbox.toRequest(event));
+            // Without the circuit breaker: the processor does its own backoff, and while the circuit is
+            // open it must still probe the broker at the scheduled attempts.
+            messagePublisher.publish(event);
         } catch (Exception e) {
             recordFailure(event, e, now);
             return;
         }
         outboxRepository.markAsSent(event.getId(), WorkloadOutboxEvent.OutboxStatus.SENT, LocalDateTime.now());
         businessMetrics.incrementWorkloadOutboxSent();
-        log.debug("Successfully sent outbox event {} for trainer {}", event.getId(), event.getTrainerUsername());
+        log.debug("Published outbox event {} for trainer {}", event.getId(), event.getTrainerUsername());
     }
 
     private void recordFailure(WorkloadOutboxEvent event, Exception e, LocalDateTime now) {
@@ -102,12 +102,7 @@ public class WorkloadOutboxProcessor {
         LocalDateTime nextAttemptAt = now.plus(backoffAfter(attempts));
         outboxRepository.incrementRetryCount(event.getId(), e.getMessage(), nextAttemptAt);
 
-        if (e instanceof WorkloadServiceException wse && wse.isPermanent()) {
-            outboxRepository.markAsFailed(event.getId(), WorkloadOutboxEvent.OutboxStatus.FAILED,
-                    "Rejected by workload service: " + e.getMessage());
-            businessMetrics.incrementWorkloadOutboxFailed();
-            log.error("Outbox event {} rejected by the workload service, marked FAILED: {}", event.getId(), e.getMessage());
-        } else if (attempts >= maxRetries) {
+        if (attempts >= maxRetries) {
             outboxRepository.markAsFailed(event.getId(), WorkloadOutboxEvent.OutboxStatus.FAILED,
                     "Max retries exceeded: " + e.getMessage());
             businessMetrics.incrementWorkloadOutboxFailed();

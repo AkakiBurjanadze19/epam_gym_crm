@@ -6,6 +6,11 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import java.time.LocalDate;
 
+/**
+ * Body of a trainer workload message on the {@code app.jms.queues.workload} queue, serialized as JSON
+ * (type id {@code trainerWorkload}, see {@code WorkloadMessagingConfig}). Field names are the contract with the
+ * trainer workload service, which ignores fields it doesn't know.
+ */
 public record TrainerWorkloadRequestDto(
         // ID of the training in the main app. Optional: when present, ADD/DELETE are matched by it and
         // repeated deliveries are idempotent; when absent, a DELETE matches by trainer, date and duration.

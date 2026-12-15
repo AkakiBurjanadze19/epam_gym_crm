@@ -1,9 +1,7 @@
 package com.epam_final_project.scheduler;
 
-import com.epam_final_project.client.WorkloadServiceClient;
 import com.epam_final_project.domain.WorkloadOutboxEvent;
-import com.epam_final_project.dto.training.workload.TrainerWorkloadRequestDto;
-import com.epam_final_project.exception.WorkloadServiceException;
+import com.epam_final_project.messaging.WorkloadMessagePublisher;
 import com.epam_final_project.metrics.BusinessMetrics;
 import com.epam_final_project.repository.WorkloadOutboxRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +11,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jms.UncategorizedJmsException;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -36,7 +35,7 @@ class WorkloadOutboxProcessorTest {
     private WorkloadOutboxRepository outboxRepository;
 
     @Mock
-    private WorkloadServiceClient workloadServiceClient;
+    private WorkloadMessagePublisher messagePublisher;
 
     @Mock
     private BusinessMetrics businessMetrics;
@@ -45,7 +44,7 @@ class WorkloadOutboxProcessorTest {
 
     @BeforeEach
     void setUp() {
-        processor = new WorkloadOutboxProcessor(outboxRepository, workloadServiceClient, businessMetrics,
+        processor = new WorkloadOutboxProcessor(outboxRepository, messagePublisher, businessMetrics,
                 MAX_RETRIES, BATCH_SIZE, BASE_MS, MAX_BACKOFF_MS);
     }
 
@@ -79,7 +78,7 @@ class WorkloadOutboxProcessorTest {
         processor.processPendingEvents();
 
         verify(businessMetrics).updateOutboxPendingCount(0);
-        verifyNoInteractions(workloadServiceClient);
+        verifyNoInteractions(messagePublisher);
         verify(outboxRepository, never()).markAsSent(anyLong(), any(), any());
     }
 
@@ -95,16 +94,15 @@ class WorkloadOutboxProcessorTest {
     }
 
     @Test
-    void processPendingEvents_shouldDeliverAndMarkAsSent() {
-        givenDue(event(1L, 0));
+    void processPendingEvents_shouldPublishAndMarkAsSent() {
+        WorkloadOutboxEvent event = event(1L, 0);
+        givenDue(event);
 
         processor.processPendingEvents();
 
-        ArgumentCaptor<TrainerWorkloadRequestDto> sent = ArgumentCaptor.forClass(TrainerWorkloadRequestDto.class);
-        verify(workloadServiceClient).deliver(sent.capture());
-        assertEquals(42L, sent.getValue().trainingId());
-        assertEquals(TrainerWorkloadRequestDto.ActionType.ADD, sent.getValue().actionType());
-        verify(workloadServiceClient, never()).sendWorkloadData(any());
+        // Without the circuit breaker: the processor keeps probing the broker at its own backoff
+        verify(messagePublisher).publish(event);
+        verify(messagePublisher, never()).publishWithCircuitBreaker(any());
         verify(outboxRepository).markAsSent(eq(1L), eq(WorkloadOutboxEvent.OutboxStatus.SENT), any());
         verify(businessMetrics).incrementWorkloadOutboxSent();
     }
@@ -112,7 +110,7 @@ class WorkloadOutboxProcessorTest {
     @Test
     void processPendingEvents_shouldScheduleRetryWithBackoffOnFailure() {
         givenDue(event(1L, 2));
-        doThrow(new RuntimeException("Server error")).when(workloadServiceClient).deliver(any());
+        doThrow(new RuntimeException("Server error")).when(messagePublisher).publish(any());
         LocalDateTime before = LocalDateTime.now();
 
         processor.processPendingEvents();
@@ -131,7 +129,7 @@ class WorkloadOutboxProcessorTest {
     @Test
     void processPendingEvents_shouldMarkAsFailedAfterMaxRetries() {
         givenDue(event(2L, MAX_RETRIES - 1));
-        doThrow(new RuntimeException("Server error")).when(workloadServiceClient).deliver(any());
+        doThrow(new RuntimeException("Server error")).when(messagePublisher).publish(any());
 
         processor.processPendingEvents();
 
@@ -143,7 +141,7 @@ class WorkloadOutboxProcessorTest {
     @Test
     void processPendingEvents_shouldContinueWithNextEventAfterAFailure() {
         givenDue(event(1L, 0), event(2L, 0));
-        doThrow(new RuntimeException("boom")).doNothing().when(workloadServiceClient).deliver(any());
+        doThrow(new RuntimeException("boom")).doNothing().when(messagePublisher).publish(any());
 
         processor.processPendingEvents();
 
@@ -152,28 +150,16 @@ class WorkloadOutboxProcessorTest {
     }
 
     @Test
-    void processPendingEvents_shouldMarkAsFailedImmediately_whenServiceRejectsTheRequest() {
-        givenDue(event(3L, 0));
-        doThrow(new WorkloadServiceException("Workload service returned 400 BAD_REQUEST", 400, null))
-                .when(workloadServiceClient).deliver(any());
-
-        processor.processPendingEvents();
-
-        verify(outboxRepository).incrementRetryCount(eq(3L), contains("400"), any());
-        verify(outboxRepository).markAsFailed(eq(3L), eq(WorkloadOutboxEvent.OutboxStatus.FAILED), contains("Rejected by workload service"));
-        verify(businessMetrics).incrementWorkloadOutboxFailed();
-    }
-
-    @Test
-    void processPendingEvents_shouldKeepRetrying_onTransientStatus() {
+    void processPendingEvents_shouldKeepRetrying_whenBrokerIsUnreachable() {
         givenDue(event(4L, 0));
-        doThrow(new WorkloadServiceException("Workload service returned 503", 503, null))
-                .when(workloadServiceClient).deliver(any());
+        doThrow(new UncategorizedJmsException("Could not connect to broker URL: tcp://activemq:61616"))
+                .when(messagePublisher).publish(any());
 
         processor.processPendingEvents();
 
-        verify(outboxRepository).incrementRetryCount(eq(4L), contains("503"), any());
+        verify(outboxRepository).incrementRetryCount(eq(4L), contains("Could not connect"), any());
         verify(outboxRepository, never()).markAsFailed(anyLong(), any(), any());
+        verify(outboxRepository, never()).markAsSent(anyLong(), any(), any());
     }
 
     @Test
@@ -186,7 +172,7 @@ class WorkloadOutboxProcessorTest {
         // Event 1 was delivered: no retry is recorded for it, and the batch goes on with event 2
         verify(outboxRepository, never()).incrementRetryCount(anyLong(), any(), any());
         verify(outboxRepository).markAsSent(eq(2L), eq(WorkloadOutboxEvent.OutboxStatus.SENT), any());
-        verify(workloadServiceClient, times(2)).deliver(any());
+        verify(messagePublisher, times(2)).publish(any());
     }
 
     @Test

@@ -1,22 +1,21 @@
 package com.epam_final_project.client;
 
 import com.epam_final_project.common.security.JwtService;
-import com.epam_final_project.dto.training.workload.TrainerWorkloadRequestDto;
 import com.epam_final_project.exception.WorkloadServiceException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
-import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
+/** The REST client is only used to read summaries; notifications go through ActiveMQ. */
 class WorkloadServiceClientTest {
 
     private static final String BASE_URL = "http://workload.test";
@@ -25,9 +24,10 @@ class WorkloadServiceClientTest {
     private MockRestServiceServer server;
     private WorkloadServiceClient client;
 
-    private final TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-            5L, "Jane.Smith", "Jane", "Smith", true,
-            LocalDate.of(2024, 1, 15), 60, TrainerWorkloadRequestDto.ActionType.ADD);
+    private static final String EMPTY_SUMMARY = """
+            {"trainerUsername":"Jane.Smith","trainerFirstName":"","trainerLastName":"",
+             "trainerStatus":false,"yearlySummaries":[]}
+            """;
 
     @BeforeEach
     void setUp() {
@@ -37,97 +37,33 @@ class WorkloadServiceClientTest {
     }
 
     @Test
-    void deliver_shouldPostWithServiceToken_whenServiceAccepts() {
-        // Arrange
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
-                .andExpect(method(HttpMethod.POST))
-                .andExpect(header("Authorization", org.hamcrest.Matchers.startsWith("Bearer ")))
-                .andExpect(jsonPath("$.trainerUsername").value("Jane.Smith"))
-                .andExpect(jsonPath("$.actionType").value("ADD"))
-                .andRespond(withSuccess());
-
-        // Act
-        client.deliver(request);
-
-        // Assert
-        server.verify();
-    }
-
-    @Test
-    void deliver_shouldSendShortLivedTokenAddressedToWorkloadService() {
+    void getTrainerSummary_shouldSendShortLivedTokenAddressedToWorkloadService() {
         // Arrange
         JwtService verifier = new JwtService(JWT_SECRET, 60_000, 60_000);
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
+        server.expect(requestTo(BASE_URL + "/api/trainer-workload/summary/Jane.Smith"))
                 .andExpect(req -> {
                     String token = req.getHeaders().getFirst("Authorization").substring("Bearer ".length());
                     assertTrue(verifier.isServiceTokenFor(token, "trainer-workload-service"));
                     assertTrue(Duration.between(verifier.extractIssuedAt(token), verifier.extractExpiration(token))
                             .compareTo(Duration.ofSeconds(60)) <= 0);
                 })
-                .andRespond(withSuccess());
+                .andRespond(withSuccess(EMPTY_SUMMARY, MediaType.APPLICATION_JSON));
 
         // Act
-        client.deliver(request);
+        client.getTrainerSummary("Jane.Smith", null);
 
         // Assert
         server.verify();
     }
 
     @Test
-    void deliver_shouldThrowTransientExceptionWithStatus_whenServiceFails() {
-        // Arrange
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
-                .andRespond(withServerError().body("boom"));
-
-        // Act + Assert
-        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class, () -> client.deliver(request));
-        assertTrue(ex.getMessage().contains("500"));
-        assertEquals(500, ex.getStatus());
-        assertFalse(ex.isPermanent());
-    }
-
-    @Test
-    void deliver_shouldThrowPermanentException_whenServiceRejectsTheRequest() {
-        // Arrange
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
-                .andRespond(withStatus(HttpStatus.BAD_REQUEST).body("{\"message\":\"Validation failed\"}"));
-
-        // Act + Assert
-        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class, () -> client.deliver(request));
-        assertEquals(400, ex.getStatus());
-        assertTrue(ex.isPermanent());
-    }
-
-    @Test
-    void deliver_shouldTreatUnauthorizedAsTransient() {
-        // A 401 is a configuration problem (e.g. secret mismatch) that can be fixed: keep retrying
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
-                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
-
-        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class, () -> client.deliver(request));
-        assertEquals(401, ex.getStatus());
-        assertFalse(ex.isPermanent());
-    }
-
-    @Test
-    void deliver_shouldThrowExceptionWithoutStatus_whenNoResponse() {
-        server.expect(requestTo(BASE_URL + "/api/trainer-workload"))
+    void getTrainerSummary_shouldThrowExceptionWithoutStatus_whenNoResponse() {
+        server.expect(requestTo(BASE_URL + "/api/trainer-workload/summary/Jane.Smith"))
                 .andRespond(withException(new java.net.ConnectException("Connection refused")));
 
-        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class, () -> client.deliver(request));
+        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class,
+                () -> client.getTrainerSummary("Jane.Smith", null));
         assertNull(ex.getStatus());
-        assertFalse(ex.isPermanent());
-    }
-
-    @Test
-    void failurePredicate_shouldNotRecordPermanentClientErrors() {
-        WorkloadServiceFailurePredicate predicate = new WorkloadServiceFailurePredicate();
-
-        assertFalse(predicate.test(new WorkloadServiceException("bad", 400, null)));
-        assertFalse(predicate.test(new WorkloadServiceException("conflict", 409, null)));
-        assertTrue(predicate.test(new WorkloadServiceException("down", 503, null)));
-        assertTrue(predicate.test(new WorkloadServiceException("no response", (Throwable) null)));
-        assertTrue(predicate.test(new IllegalStateException("anything else")));
     }
 
     @Test
@@ -168,6 +104,8 @@ class WorkloadServiceClientTest {
         server.expect(requestTo(BASE_URL + "/api/trainer-workload/summary/Jane.Smith"))
                 .andRespond(withServerError());
 
-        assertThrows(WorkloadServiceException.class, () -> client.getTrainerSummary("Jane.Smith", null));
+        WorkloadServiceException ex = assertThrows(WorkloadServiceException.class,
+                () -> client.getTrainerSummary("Jane.Smith", null));
+        assertEquals(500, ex.getStatus());
     }
 }
