@@ -1,7 +1,7 @@
 # Gym CRM - Docker Deployment Guide
 
 Runs the whole Gym CRM microservices system with Docker Compose: the main REST API, the trainer
-workload service, Eureka service discovery and PostgreSQL. Maven runs inside the image builds,
+workload service, Eureka service discovery, the ActiveMQ message broker and PostgreSQL. Maven runs inside the image builds,
 so you don't need a local JDK.
 
 ## Services
@@ -9,6 +9,7 @@ so you don't need a local JDK.
 | Compose service | Container | Host port | Built from | Spring profile | Storage |
 |---|---|---|---|---|---|
 | `postgres` | `gym-crm-postgres` | not published (5432 on the compose network only) | `postgres:16-alpine` | - | Docker volume `postgres_data` |
+| `activemq` | `gym-crm-activemq` | 61616 (OpenWire) and 8161 (web console), `127.0.0.1` only | `apache/activemq-classic:6.1.3` | - | Docker volume `activemq_data` (KahaDB, persistent messages) |
 | `eureka-server` | `gym-crm-eureka` | 8761 (`127.0.0.1` only) | `gym-crm-eureka-server/Dockerfile` (context: module dir) | `docker` | - |
 | `trainer-workload-service` | `gym-crm-workload` | 8083 (`127.0.0.1` only) | `trainer-workload-service/Dockerfile` (context: repo root) | `docker` | **H2 in-memory** (lost when the container restarts) |
 | `app` | `gym-crm-app` | 8085 | `gym-crm-main/Dockerfile` (context: repo root) | `dev` | PostgreSQL |
@@ -17,10 +18,10 @@ The app and workload images are built from the repository root because both depe
 shared `gym-crm-common-security` module (JWT service, auth filter, base security config).
 
 Startup order is enforced with health checks:
-`postgres` + `eureka-server` → `trainer-workload-service` → `app`.
+`postgres` + `eureka-server` + `activemq` → `trainer-workload-service` → `app`.
 A cold start takes about 1-2 minutes.
 
-Eureka (8761) and the workload service (8083) are internal. They are published on the host's
+Eureka (8761), the workload service (8083) and ActiveMQ (61616, 8161) are internal. They are published on the host's
 loopback interface only (`127.0.0.1`), for health checks and debugging; other machines on the
 network can't reach them. Only the app (8085) listens on all interfaces.
 
@@ -34,19 +35,24 @@ JWT_SECRET=<random string, at least 32 characters>
 APP_JWT_SERVICE_PASSWORD=<random string>
 EUREKA_USERNAME=eureka
 EUREKA_PASSWORD=<random string, URL-safe>
+ACTIVEMQ_USERNAME=gymcrm
+ACTIVEMQ_PASSWORD=<random string, letters and digits only>
 ```
 
 Generate values with, for example, `openssl rand -base64 48`. For `EUREKA_PASSWORD` strip the
 characters that aren't URL-safe, since it ends up in the clients' Eureka URL:
-`openssl rand -base64 24 | tr -d '/+='`.
+`openssl rand -base64 24 | tr -d '/+='`. The same command works for `ACTIVEMQ_PASSWORD`: the broker
+image writes it into its config files with `sed`, so it must not contain `/`, `&` or `\`.
 
 | Variable | Used by | Why it matters |
 |---|---|---|
-| `JWT_SECRET` | `app`, `trainer-workload-service` | The app signs service-to-service tokens with it, and the workload service verifies them. **Both containers must get the same value**, otherwise every workload notification is rejected. |
+| `JWT_SECRET` | `app`, `trainer-workload-service` | The app signs service-to-service tokens with it, and the workload service verifies them. **Both containers must get the same value**, otherwise every workload summary read is rejected (`503` on `GET /api/trainers/{username}/workload`). Notifications go through ActiveMQ and don't use it. |
 | `EUREKA_USERNAME`, `EUREKA_PASSWORD` | `eureka-server`, `app`, `trainer-workload-service` | HTTP Basic credentials of the Eureka registry and dashboard. Eureka refuses to start without them; Compose builds each client's `EUREKA_URL` (`http://user:password@eureka-server:8761/eureka/`) from them. |
+| `ACTIVEMQ_USERNAME`, `ACTIVEMQ_PASSWORD` | `activemq`, `app`, `trainer-workload-service` | The broker only accepts connections with these credentials (its `simpleAuthenticationPlugin` is switched on), and they are also the web console login. Without them anyone who can reach port 61616 could publish fake workload messages. |
 | `APP_JWT_SERVICE_PASSWORD` | `trainer-workload-service` | Mapped to `app.jwt.service-password`. It currently authenticates nothing: service calls are accepted on the JWT signature (shared `JWT_SECRET`) alone, and the service starts without it. Set it anyway, since `docker-compose.yml` passes it through. |
 
-`JWT_SECRET`, `EUREKA_USERNAME` and `EUREKA_PASSWORD` are required: if one is missing, every
+`JWT_SECRET`, `EUREKA_USERNAME`, `EUREKA_PASSWORD`, `ACTIVEMQ_USERNAME` and `ACTIVEMQ_PASSWORD` are
+required: if one is missing, every
 `docker compose` command stops with `required variable ... is missing a value`.
 
 ## 2. Build and Start
@@ -59,6 +65,7 @@ docker compose ps
 Expected once everything is up:
 
 ```
+gym-crm-activemq   Up ... (healthy)   127.0.0.1:8161->8161/tcp, 127.0.0.1:61616->61616/tcp
 gym-crm-app        Up ... (healthy)   0.0.0.0:8085->8085/tcp
 gym-crm-eureka     Up ... (healthy)   127.0.0.1:8761->8761/tcp
 gym-crm-postgres   Up ... (healthy)   5432/tcp
@@ -77,12 +84,14 @@ gym-crm-workload   Up ... (healthy)   127.0.0.1:8083->8083/tcp
 | Training types | http://localhost:8085/api/training_types | public |
 | Trainer's own workload | http://localhost:8085/api/trainers/{username}/workload[?year=2024] | JWT of that trainer |
 | Main Swagger UI | http://localhost:8085/swagger-ui/index.html | public (use **Authorize** with a JWT to call protected endpoints) |
-| Workload API | http://localhost:8083/api/trainer-workload/... (host loopback only) | service token only (internal; called by the app) |
+| Workload API (summaries, read-only) | http://localhost:8083/api/trainer-workload/summary/... (host loopback only) | service token only (internal; called by the app). Workload updates are not accepted over HTTP: they arrive over ActiveMQ |
 | Workload Swagger UI | http://localhost:8083/swagger-ui.html | public (host loopback only) |
 | Workload health / Prometheus / info | http://localhost:8083/actuator/health, `/actuator/prometheus`, `/actuator/info` | public (host loopback only); health is status only |
 | Eureka dashboard | http://localhost:8761/ (host loopback only) | HTTP Basic (`EUREKA_USERNAME` / `EUREKA_PASSWORD`); the browser prompts for them |
 | Eureka registry API | http://localhost:8761/eureka/apps (host loopback only) | HTTP Basic; registering, de-registering and reading the registry without credentials gets `401` |
 | Eureka health | http://localhost:8761/actuator/health | public (used by the Compose health check); status only |
+| ActiveMQ web console | http://localhost:8161/admin/queues.jsp (host loopback only) | HTTP Basic (`ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD`). Queues `trainer.workload.queue` and `trainer.workload.dlq` |
+| ActiveMQ broker | `tcp://localhost:61616` (host loopback only) | `ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD` |
 
 No other actuator endpoint exists in any service or profile: `env`, `beans`, `configprops`,
 `mappings`, `conditions`, `loggers`, `heapdump`, `threaddump` and `circuitbreakers` return `404`,
@@ -172,40 +181,92 @@ container time, UTC). Any call without a valid service token returns `401` (sect
 main app it reads notifications tolerantly: unknown fields are ignored, so the app can send a new field
 before the workload service is redeployed.
 
-## 6. Workload Notifications and the Outbox
+## 6. Workload Notifications: Outbox, ActiveMQ and the Dead Letter Queue
 
-Creating or deleting a training sends an `ADD` / `DELETE` notification from the app to the
-workload service, authenticated with a service JWT. The app mints one per request; it is valid
-for 60 s (`app.jwt.service-token-expiration`) and its audience (`aud`) is
-`trainer-workload-service`, which the workload service requires. Each notification carries the
-training's ID. The workload service keeps one row per training ID: an `ADD` creates it, a `DELETE`
-marks it deleted (or stores it as deleted when the `DELETE` arrives first, so the late `ADD` is
-ignored), and repeated deliveries change nothing. It therefore counts every training separately
-(several per trainer and day) and subtracts exactly the deleted one. Two notifications for one
-training that arrive at the same moment (an outbox retry and the live request) collide on the unique
-training ID; the second is applied again against the first one's row, and both get `200`.
+Creating or deleting a training sends an `ADD` / `DELETE` notification from the app to the workload
+service **asynchronously, through ActiveMQ**. The app publishes a persistent JSON message to the queue
+`trainer.workload.queue`. The workload service consumes it with Spring's `@JmsListener` whenever it
+is up. Neither service waits for the other: the training request returns as soon as the broker has
+stored the message, and a workload service outage only makes messages wait in the queue. (The trainer's
+workload summary, `GET /api/trainers/{username}/workload`, is still a synchronous REST read: it is a
+query the request needs an answer to.)
 
-Notifications use a transactional outbox. Every notification is first written to the
-`workload_outbox_events` table in the same database transaction as the training change, so it
-exists only if the change commits. Deleting a trainee writes one `DELETE` per training it had.
-Right after the commit, still within the request, the app sends the row to the workload service.
-It does this outside any transaction and through the circuit breaker, without retries:
+A message is a `TextMessage` with JSON body and three properties:
 
-| Outcome of the immediate delivery | Outbox row |
+```json
+{"trainingId":42,"trainerUsername":"John.Smith","trainerFirstName":"John","trainerLastName":"Smith",
+ "isActive":true,"trainingDate":"2026-12-20","trainingDuration":60,"actionType":"ADD"}
+```
+
+| Property | Value |
 |---|---|
-| Delivered | `SENT` (the summary is up to date when the request returns) |
-| Circuit breaker open | not attempted, stays `PENDING` |
-| Service down, 5xx, 401/403 (transient) | stays `PENDING`, `error_message` set, `retry_count` 0 |
-| 400, 404, 409, 422 (permanent rejection) | `FAILED` immediately |
+| `_type` | `trainerWorkload` (a logical type id, not a Java class name) |
+| `transactionId` | The `X-Transaction-ID` of the request that caused it: the workload service logs with the same id |
+| `outboxEventId` | The `workload_outbox_events` row it came from |
 
-The training request itself always succeeds. A scheduled job (every 30 s) retries `PENDING` events
-once their `next_attempt_at` has passed. A new row becomes due 30 s after it is written, so
-the job doesn't race the immediate delivery. Retries use exponential backoff: 30 s, 1, 2, 4,
-8 and 16 min, then every 30 min. After 10 failed retries (about 2 hours), or on a permanent
-rejection, the event is marked `FAILED`. Each status update commits on its own. Tunable in
-`application.properties`: `app.outbox.processor.max-retries`, `.max-backoff` (ms), `.interval`
-(ms: the job period, the first backoff step and the initial delay) and `.batch-size`. The workload
-service ignores repeated deliveries of the same training ID, so a double delivery is harmless.
+Each message carries the training's ID. The workload service keeps one row per training ID: an `ADD`
+creates it, a `DELETE` marks it deleted (or stores it as deleted when the `DELETE` arrives first, so the
+late `ADD` is ignored), and repeated deliveries change nothing. It therefore counts every training
+separately (several per trainer and day) and subtracts exactly the deleted one. Order and duplicates
+don't matter, which is what lets several consumers process the queue in parallel.
+
+### Producer side: transactional outbox
+
+A database commit and a broker send can't be made atomic (without XA). So every notification is first
+written to the `workload_outbox_events` table in the same database transaction as the training change:
+it exists only if the change commits. Deleting a trainee writes one `DELETE` per training it had. Right
+after the commit, still within the request, the app publishes the row, outside any transaction and
+through the `workloadMessaging` circuit breaker:
+
+| Outcome of the immediate publish | Outbox row |
+|---|---|
+| Broker stored the message | `SENT` |
+| Circuit breaker open (broker kept failing) | not attempted, stays `PENDING` |
+| Broker unreachable / refused | stays `PENDING`, `error_message` set, `retry_count` 0 |
+
+The training request itself always succeeds. A scheduled job (every 30 s) publishes `PENDING` events
+once their `next_attempt_at` has passed. A new row becomes due 30 s after it is written, so the job
+doesn't race the immediate publish. Retries use exponential backoff: 30 s, 1, 2, 4, 8 and 16 min, then
+every 30 min. After 10 failed retries (a broker outage of about 2 hours) the event is marked `FAILED`.
+Each status update commits on its own. Tunable in `application.properties`:
+`app.outbox.processor.max-retries`, `.max-backoff` (ms), `.interval` (ms: the job period, the first
+backoff step and the initial delay) and `.batch-size`. `SENT` means "stored by the broker", not
+"processed": the consumer side takes it from there.
+
+### Consumer side: redelivery and the dead letter queue
+
+The workload service consumes in a **transacted JMS session**: a message is acknowledged only when it
+was processed. What happens to a message:
+
+| Case | Result |
+|---|---|
+| Valid, processed | acknowledged |
+| **Invalid**: not JSON, wrong field types, unknown `actionType`, a required field missing or out of range, another `_type`, neither text nor bytes | moved to **`trainer.workload.dlq`** at once (it would fail the same way every time) |
+| Processing failed (e.g. database error) | rolled back; ActiveMQ redelivers it after 1, 2, 4, 8 s ... (at most 30 s) |
+| Processing failed on the 5th delivery (`app.jms.max-delivery-attempts`) | moved to **`trainer.workload.dlq`** with reason `RETRIES_EXHAUSTED` |
+
+Moving a message to the DLQ and acknowledging the original happen in the same JMS transaction, so a
+message is never lost or duplicated between the two queues. A DLQ message keeps the original body
+unchanged and gets these properties: `dlqReason` (`MALFORMED_JSON`, `VALIDATION_FAILED`,
+`UNKNOWN_TYPE`, `UNSUPPORTED_PAYLOAD`, `RETRIES_EXHAUSTED`), `dlqError`, `dlqOriginalDestination`,
+`dlqOriginalMessageId`, `dlqDeliveryCount`, `dlqFailedAt`, plus the original `_type` and
+`transactionId`. Nothing consumes the DLQ automatically. Inspect it in the web console
+(http://localhost:8161/admin/queues.jsp → `trainer.workload.dlq` → Browse). After fixing the cause, use
+the console's *Move* (or copy the body into *Send To* `trainer.workload.queue`) to replay a message.
+The counter `workload.messages.dead_lettered{reason=...}` on the workload service's
+`/actuator/prometheus` is the alerting hook. Only if moving to the DLQ itself keeps failing does
+ActiveMQ give up one delivery later and put the message into its default `ActiveMQ.DLQ` (safety net).
+
+### Scaling the consumers
+
+The queue is point-to-point: every message goes to exactly one consumer. Each workload-service
+instance runs 3 to 10 consumer threads under the `docker` profile (`spring.jms.listener.min-concurrency`
+/ `max-concurrency`; 1 to 3 in a plain local run), and the broker pushes at most 10 messages ahead to
+each consumer (`app.jms.queue-prefetch`) so that a backlog is shared instead of taken by the first one.
+Further instances would simply join as competing consumers. However, the workload service keeps its data
+in **in-memory H2 per instance**, so several instances would each hold part of the workload. Running
+more than one needs a shared database first (and removing `container_name` so that
+`docker compose up --scale` works).
 
 ```bash
 # Outbox state
@@ -221,8 +282,11 @@ docker compose exec postgres psql -U gymcrm_user -d gymcrm -c \
 
 - **PostgreSQL** data lives in the `postgres_data` volume and survives `docker compose down`.
   `docker compose down -v` deletes it.
+- **ActiveMQ** keeps persistent messages (queued notifications and the DLQ) in the `activemq_data`
+  volume, so they survive a broker restart. `docker compose down -v` deletes them too.
 - **Workload service data is in-memory (H2).** Restarting or recreating `gym-crm-workload`
-  clears all workload summaries, and past trainings are not replayed from the main app. Rebuilding
+  clears all workload summaries, and past trainings are not replayed from the main app (messages
+  already consumed are gone; only those still queued are processed after the restart). Rebuilding
   the app with `docker compose up -d --build app` also recreates the workload container (it is a
   dependency). Use `--no-deps` to keep it running:
 
@@ -242,6 +306,7 @@ Runtime log-level changes are not possible (`/actuator/loggers` is not exposed).
 docker compose logs -f                           # all services
 docker compose logs -f app                       # one service
 docker compose logs -f trainer-workload-service
+docker compose logs -f activemq
 
 # Rebuild and restart one service
 docker compose up -d --build trainer-workload-service
@@ -265,14 +330,16 @@ docker compose down -v     # also delete the database volume
 
 | Symptom | Cause / fix |
 |---|---|
-| `app` stays in `Created` / `Waiting` | It waits for `postgres`, `eureka-server` and `trainer-workload-service` to be healthy. Check those first: `docker compose ps`, then `docker compose logs <service>`. |
-| Compose fails with `required variable JWT_SECRET (or EUREKA_USERNAME / EUREKA_PASSWORD) is missing a value` | `.env` is missing, lacks that variable, or is not in the directory you run `docker compose` from. See section 1. |
+| `app` stays in `Created` / `Waiting` | It waits for `postgres`, `eureka-server`, `activemq` and `trainer-workload-service` to be healthy. Check those first: `docker compose ps`, then `docker compose logs <service>`. |
+| Compose fails with `required variable JWT_SECRET (or EUREKA_USERNAME, EUREKA_PASSWORD, ACTIVEMQ_USERNAME, ACTIVEMQ_PASSWORD) is missing a value` | `.env` is missing, lacks that variable, or is not in the directory you run `docker compose` from. See section 1. |
 | `curl http://localhost:8761/eureka/apps` or the dashboard returns `401` | Expected: the registry needs `-u "$EUREKA_USERNAME:$EUREKA_PASSWORD"` (the browser prompts for them). |
 | Eureka exits at startup with `EUREKA_USERNAME and EUREKA_PASSWORD must be set` | The variables didn't reach the container (when started outside Compose, export them first). |
 | App or workload logs `Cannot execute request on any known server` / `401` from Eureka and never registers | Wrong Eureka credentials in `EUREKA_URL`, or a password with characters that break the URL (`/`, `+`, `=`, `@`, `:`). Use a URL-safe password and recreate the three Java services (`docker compose up -d eureka-server trainer-workload-service app`). |
 | `curl http://<host-ip>:8761` or `:8083` from another machine is refused | Expected: those ports are bound to `127.0.0.1`. Use them from the Docker host. |
-| App logs `No instances available for trainer-workload-service` | Eureka registry not refreshed yet after a restart. Wait about a minute. Notifications sent meanwhile are retried from the outbox. |
-| Outbox events end up `FAILED` | The workload service rejected the notification as invalid (400, 404, 409 or 422: marked `FAILED` at once, the reason is in `error_message`), was unreachable for 10 retries (about 2 hours), or kept refusing it (check its logs for 401/403, which usually means a `JWT_SECRET` mismatch, or clocks more than a minute apart, since service tokens live 60 s). Re-queue them with the `UPDATE` in section 6. |
+| App logs `No instances available for trainer-workload-service` | Eureka registry not refreshed yet after a restart. Wait about a minute. Only the summary read uses it (503 meanwhile); notifications go through ActiveMQ and are not affected. |
+| Outbox events stay `PENDING` / end up `FAILED`, `error_message` mentions the broker | The app could not reach ActiveMQ (container down, wrong `ACTIVEMQ_*` credentials: the broker log shows `User name [...] or password is invalid`). `PENDING` rows are published once it is back; after 10 retries (about 2 hours) they are `FAILED`. Re-queue them with the `UPDATE` in section 6. |
+| Messages appear in `trainer.workload.dlq` | Look at `dlqReason` / `dlqError` in the console. `RETRIES_EXHAUSTED`: the workload service kept failing (its log shows why); replay the message after fixing it. Any other reason: the message itself is invalid (sent by hand or by a different producer version). |
+| Workload service logs `Could not refresh JMS Connection for destination 'trainer.workload.queue'` | The broker is down or refuses the credentials. The listener reconnects by itself (1 s, 2 s, ... every 30 s); messages wait in the broker meanwhile. |
 | `401` right after logging out or changing the password, also in other browser tabs or devices | Expected: both revoke all of the user's access and refresh tokens. Log in again (after a password change, with the new password). |
 | `400 Invalid refresh token: Refresh token revoked or reused` for a token that was fine before | An older, already-rotated refresh token of the same user was replayed (or two refreshes used the same token at once). As a theft response all of the user's refresh tokens are revoked. Log in again. |
 | `429` with `Retry-After: 1` or `2` on a login right after changing the password or deleting an account (same username) | The change revoked every token issued up to the end of the change second (password change: also the next second, for logins that were still in flight), so no token is issued before that. Retry after `Retry-After` seconds. |
@@ -280,11 +347,11 @@ docker compose down -v     # also delete the database volume
 | Everybody gets `429` on login after a reverse proxy was added | All requests come from the proxy's address, so they share one per-IP counter. Configure `server.forward-headers-strategy` with the proxy's trusted addresses (see section 5). |
 | `400 Trainer X is not assigned to trainee Y` when creating a training | Assign the trainer first: `PUT /api/trainees/{username}/trainers` with a JSON array that includes the trainer (the array replaces the whole list). |
 | `400` with `details.trainingDate` or `details.trainingDuration` | The date must be between 2000-01-01 and one year after the server's date (UTC), the duration between 1 and 600 minutes. Both limits are configurable (`app.training.*`). |
-| Workload summary is empty for a trainer that has trainings | The workload container restarted (in-memory data), or the notifications are still in the outbox. |
+| Workload summary is empty for a trainer that has trainings | The workload container restarted (in-memory data), or the notifications are still in the outbox, in `trainer.workload.queue` (workload service down) or in the DLQ. |
 | Users with no trainer/trainee row (`docker compose exec postgres psql -U gymcrm_user -d gymcrm`) | Left over from an old seed script that truncated `trainers`/`trainings` on every app restart (fixed). These accounts can't be used. `docker compose down -v` clears them. |
 | `401` on `/actuator/metrics` | Send a JWT: `-H "Authorization: Bearer <token>"`. On the workload service (8083) it is expected: only health, info, prometheus and Swagger are public there, and the API needs a service token only the app has. |
 | `404` on `/actuator/env`, `/beans`, `/loggers`, `/circuitbreakers`, ... | Expected: only `health`, `info`, `prometheus` and `metrics` are exposed. Use the `resilience4j.circuitbreaker.state` metric for the circuit breaker, and the logs for anything else. |
 | `/actuator/health` shows no components or details | Expected (`show-details=never`): the public health check reports only `UP`/`DOWN`. Look at the logs, or at `/actuator/metrics`, for the cause of a `DOWN`. |
 | Need the workload service's raw rows (`/h2-console` is `401`) | The console is disabled under the `docker` profile. Read the data through `GET /api/trainers/{username}/workload`, or run the service locally without a profile (`http://localhost:8083/h2-console`, `jdbc:h2:mem:trainerworkload`, user `sa`). |
-| Port already in use | `lsof -ti:8085 \| xargs kill -9` (likewise 8083, 8761) |
+| Port already in use | `lsof -ti:8085 \| xargs kill -9` (likewise 8083, 8761, 8161, 61616) |
 | A service stays `starting` / `unhealthy` | `docker compose logs <service> --tail=100` |
