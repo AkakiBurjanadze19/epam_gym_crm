@@ -95,45 +95,12 @@ class WorkloadApiSecurityTest {
         mockMvc.perform(get(SUMMARY + "/2024")).andExpect(status().isUnauthorized());
     }
 
-    @Test
-    void processWorkload_shouldReturn401_withoutToken() throws Exception {
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"trainingId":1,"trainerUsername":"jane.trainer","trainerFirstName":"Jane",
-                                 "trainerLastName":"Trainer","isActive":true,"trainingDate":"2024-01-15",
-                                 "trainingDuration":60,"actionType":"ADD"}
-                                """))
-                .andExpect(status().isUnauthorized());
-    }
-
-    @Test
-    void processWorkload_shouldAcceptServiceToken_andCountTwoTrainingsOnSameDay() throws Exception {
-        String serviceToken = jwtService.generateServiceToken("trainer-workload-service");
-        for (int id = 1; id <= 2; id++) {
-            mockMvc.perform(post("/api/trainer-workload")
-                            .header("Authorization", bearer(serviceToken))
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"trainingId":%d,"trainerUsername":"sec.trainer","trainerFirstName":"Sec",
-                                     "trainerLastName":"Trainer","isActive":true,"trainingDate":"2024-05-10",
-                                     "trainingDuration":30,"actionType":"ADD"}
-                                    """.formatted(id)))
-                    .andExpect(status().isOk());
-        }
-
-        mockMvc.perform(get("/api/trainer-workload/summary/sec.trainer/2024").header("Authorization", bearer(serviceToken)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries[0].month").value(5))
-                .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries[0].trainingSummaryDuration").value(60));
-    }
-
     // ---- enforced by the security chain, before Spring MVC reads the request -------------------------------
 
     private static final String ISO_LOCAL_DATE_TIME = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?";
 
     @Test
-    void processWorkload_withoutToken_shouldReturnJson401_withoutRevealingTheRequestFormat() throws Exception {
+    void post_withoutToken_shouldReturnJson401_withoutRevealingAnything() throws Exception {
         mockMvc.perform(post("/api/trainer-workload").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", "Bearer"))
@@ -183,51 +150,21 @@ class WorkloadApiSecurityTest {
         mockMvc.perform(get("/swagger-ui.html")).andExpect(status().is3xxRedirection());
     }
 
-    // ---- Spring Boot's ObjectMapper: tolerant reader, ISO timestamps ---------------------------------------
+    // ---- updates arrive over ActiveMQ only (WorkloadMessageListenerIntegrationTest) -------------------------
 
     @Test
-    void processWorkload_shouldIgnoreUnknownFields() throws Exception {
-        String serviceToken = jwtService.generateServiceToken("trainer-workload-service");
-        mockMvc.perform(post("/api/trainer-workload")
-                        .header("Authorization", bearer(serviceToken))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"trainingId":501,"trainerUsername":"tolerant.trainer","trainerFirstName":"Tol",
-                                 "trainerLastName":"Erant","isActive":true,"trainingDate":"2024-07-01",
-                                 "trainingDuration":45,"actionType":"ADD",
-                                 "fieldAddedLater":"x","nested":{"a":1}}
-                                """))
-                .andExpect(status().isOk());
-
-        mockMvc.perform(get("/api/trainer-workload/summary/tolerant.trainer/2024").header("Authorization", bearer(serviceToken)))
-                .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries[0].trainingSummaryDuration").value(45));
-    }
-
-    @Test
-    void validationError_shouldCarryAnIsoTimestampString() throws Exception {
+    void post_withServiceToken_shouldBe404_updatesAreNotAcceptedOverHttp() throws Exception {
         mockMvc.perform(post("/api/trainer-workload")
                         .header("Authorization", bearer(jwtService.generateServiceToken("trainer-workload-service")))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.timestamp", matchesPattern(ISO_LOCAL_DATE_TIME)))
-                .andExpect(jsonPath("$.validationErrors.trainerUsername").exists());
-    }
-
-    @Test
-    void duplicateAndLateNotifications_shouldAllReturn200() throws Exception {
-        String serviceToken = jwtService.generateServiceToken("trainer-workload-service");
-        String add = """
-                {"trainingId":601,"trainerUsername":"dup.trainer","trainerFirstName":"Dup","trainerLastName":"Trainer",
-                 "isActive":true,"trainingDate":"2024-08-01","trainingDuration":30,"actionType":"ADD"}""";
-        String deleteBody = add.replace("\"ADD\"", "\"DELETE\"");
-        for (String body : new String[]{add, add, deleteBody, deleteBody, add}) {
-            mockMvc.perform(post("/api/trainer-workload").header("Authorization", bearer(serviceToken))
-                            .contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isOk());
-        }
-
-        mockMvc.perform(get("/api/trainer-workload/summary/dup.trainer/2024").header("Authorization", bearer(serviceToken)))
-                .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries").isEmpty());
+                        .content("""
+                                {"trainingId":1,"trainerUsername":"jane.trainer","trainerFirstName":"Jane",
+                                 "trainerLastName":"Trainer","isActive":true,"trainingDate":"2024-01-15",
+                                 "trainingDuration":60,"actionType":"ADD"}
+                                """))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                // Spring Boot's ObjectMapper: ISO timestamp string, not an array or epoch number
+                .andExpect(jsonPath("$.timestamp", matchesPattern(ISO_LOCAL_DATE_TIME)));
     }
 }

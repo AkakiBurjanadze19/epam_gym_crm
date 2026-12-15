@@ -8,8 +8,10 @@ import jakarta.validation.constraints.Positive;
 import java.time.LocalDate;
 
 /**
- * Notification sent by the main app. Tolerant reader: unknown fields are ignored, so the main app can add a field
- * before this service is redeployed without every notification being rejected (400 would mark it FAILED there).
+ * Workload notification published by the main app to the {@code app.jms.queues.workload} queue as JSON
+ * (read by {@code WorkloadMessageReader}). Tolerant reader: unknown fields are ignored, so the main app can add a
+ * field before this service is redeployed without every message being dead-lettered. The Bean Validation
+ * constraints decide whether a message is valid; an invalid one goes to the dead letter queue.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record TrainerWorkloadRequestDto(

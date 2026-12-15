@@ -28,6 +28,20 @@ spring:
       fail-on-unknown-properties: false
     serialization:
       write-dates-as-timestamps: false
+  # ActiveMQ: workload notifications arrive on a queue (WorkloadMessageListener). Plain local run: a broker on
+  # this machine (e.g. the Compose one, published on 127.0.0.1:61616); the docker profile below overrides this.
+  activemq:
+    broker-url: ${ACTIVEMQ_BROKER_URL:tcp://localhost:61616}
+    user: ${ACTIVEMQ_USERNAME:}
+    password: ${ACTIVEMQ_PASSWORD:}
+    # No Java serialization (ObjectMessage): messages are JSON text
+    packages:
+      trust-all: false
+  jms:
+    listener:
+      # Consumers per instance (competing consumers on one queue; the container adds threads under load)
+      min-concurrency: 1
+      max-concurrency: 3
   # H2 web console: only for a plain local run (no profile, http://localhost:8083/h2-console, local
   # connections only). Disabled under the 'docker' profile (see the end of this file).
   h2:
@@ -47,6 +61,20 @@ eureka:
     instance-id: ${spring.application.name}:${spring.application.instance_id:${random.value}}
 
 app:
+  jms:
+    queues:
+      workload: trainer.workload.queue
+      # Invalid messages, and messages whose processing failed on every allowed delivery
+      dlq: trainer.workload.dlq
+    # Deliveries of a failing message (first one included) before it is moved to the DLQ
+    max-delivery-attempts: 5
+    # Backoff between deliveries (ActiveMQ RedeliveryPolicy): 1 s, 2 s, 4 s, 8 s, at most 30 s
+    redelivery:
+      initial-delay: 1s
+      multiplier: 2
+      max-delay: 30s
+    # Messages pushed to one consumer ahead of time (ActiveMQ default 1000): small, so consumers share a backlog
+    queue-prefetch: 10
   jwt:
     secret: ${JWT_SECRET:?JWT_SECRET environment variable is required}
     expiration: 86400000
@@ -80,11 +108,20 @@ logging:
     level: "%5p [${spring.application.name:},%X{transactionId:-}]"
 
 ---
-# Docker Compose (SPRING_PROFILES_ACTIVE=docker): no H2 web console in the container
+# Docker Compose (SPRING_PROFILES_ACTIVE=docker): the Compose broker (credentials required, no defaults),
+# more consumers, and no H2 web console in the container
 spring:
   config:
     activate:
       on-profile: docker
+  activemq:
+    broker-url: ${ACTIVEMQ_BROKER_URL:tcp://activemq:61616}
+    user: ${ACTIVEMQ_USERNAME}
+    password: ${ACTIVEMQ_PASSWORD}
+  jms:
+    listener:
+      min-concurrency: 3
+      max-concurrency: 10
   h2:
     console:
       enabled: false

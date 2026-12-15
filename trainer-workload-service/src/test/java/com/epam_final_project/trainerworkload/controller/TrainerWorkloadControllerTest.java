@@ -1,6 +1,5 @@
 package com.epam_final_project.trainerworkload.controller;
 
-import com.epam_final_project.trainerworkload.dto.request.TrainerWorkloadRequestDto;
 import com.epam_final_project.trainerworkload.dto.response.MonthlySummaryDto;
 import com.epam_final_project.trainerworkload.dto.response.TrainerMonthlySummaryResponseDto;
 import com.epam_final_project.trainerworkload.dto.response.YearlySummaryDto;
@@ -11,21 +10,15 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import java.time.LocalDate;
 import java.util.List;
 
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -38,113 +31,11 @@ class TrainerWorkloadControllerTest {
     @InjectMocks
     private TrainerWorkloadController trainerWorkloadController;
 
-    private ObjectMapper objectMapper;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
-        objectMapper.registerModule(new JavaTimeModule());
         mockMvc = MockMvcBuilders.standaloneSetup(trainerWorkloadController).build();
-    }
-
-    @Test
-    void processWorkload_shouldReturn200_whenValidAddRequest() throws Exception {
-        TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-                 1L,
-                "jane.trainer",
-                "Jane",
-                "Trainer",
-                true,
-                LocalDate.of(2024, 1, 15),
-                60,
-                TrainerWorkloadRequestDto.ActionType.ADD
-        );
-
-        doNothing().when(trainerWorkloadService).processWorkload(any(TrainerWorkloadRequestDto.class));
-
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void processWorkload_shouldReturn200_whenValidDeleteRequest() throws Exception {
-        TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-                 1L,
-                "jane.trainer",
-                "Jane",
-                "Trainer",
-                true,
-                LocalDate.of(2024, 1, 15),
-                60,
-                TrainerWorkloadRequestDto.ActionType.DELETE
-        );
-
-        doNothing().when(trainerWorkloadService).processWorkload(any(TrainerWorkloadRequestDto.class));
-
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void processWorkload_shouldReturn400_whenMissingRequiredFields() throws Exception {
-        TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-                 1L,
-                "",
-                "Jane",
-                "Trainer",
-                true,
-                LocalDate.of(2024, 1, 15),
-                60,
-                TrainerWorkloadRequestDto.ActionType.ADD
-        );
-
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void processWorkload_shouldReturn400_whenTrainingDurationNotPositive() throws Exception {
-        TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-                 1L,
-                "jane.trainer",
-                "Jane",
-                "Trainer",
-                true,
-                LocalDate.of(2024, 1, 15),
-                -10,
-                TrainerWorkloadRequestDto.ActionType.ADD
-        );
-
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    void processWorkload_shouldReturn400_whenActionTypeNull() throws Exception {
-        TrainerWorkloadRequestDto request = new TrainerWorkloadRequestDto(
-                 1L,
-                "jane.trainer",
-                "Jane",
-                "Trainer",
-                true,
-                LocalDate.of(2024, 1, 15),
-                60,
-                null
-        );
-
-        mockMvc.perform(post("/api/trainer-workload")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isBadRequest());
     }
 
     @Test

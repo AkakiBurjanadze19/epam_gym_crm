@@ -22,7 +22,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
         "app.jwt.secret=test-secret-key-for-testing-purposes-only-32-chars-min",
-        "app.jwt.service-password=unused"
+        "app.jwt.service-password=unused",
+        // the docker profile points at the Compose broker and requires credentials: use the embedded one
+        "spring.activemq.broker-url=vm://workload-docker-${random.uuid}?broker.persistent=false&broker.useJmx=false",
+        "spring.activemq.user=",
+        "spring.activemq.password="
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("docker")

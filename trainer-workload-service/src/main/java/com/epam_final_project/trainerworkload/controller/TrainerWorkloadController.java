@@ -1,6 +1,5 @@
 package com.epam_final_project.trainerworkload.controller;
 
-import com.epam_final_project.trainerworkload.dto.request.TrainerWorkloadRequestDto;
 import com.epam_final_project.trainerworkload.dto.response.TrainerMonthlySummaryResponseDto;
 import com.epam_final_project.trainerworkload.service.TrainerWorkloadService;
 import io.micrometer.core.annotation.Timed;
@@ -12,7 +11,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -20,32 +18,17 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/trainer-workload")
-@Tag(name = "Trainer Workload", description = "Trainer workload management APIs")
+@Tag(name = "Trainer Workload", description = "Trainer workload summaries (read-only; updates arrive over ActiveMQ)")
 @SecurityRequirement(name = "bearerAuth")
-// Internal API: every endpoint needs a service token. Trainers read their summary through the
-// main app (GET /api/trainers/{username}/workload), which checks ownership.
+// Internal, read-only API: every endpoint needs a service token. Trainers read their summary through the
+// main app (GET /api/trainers/{username}/workload), which checks ownership. Workload updates (ADD/DELETE) are
+// not accepted over HTTP: they arrive as messages on the workload queue (WorkloadMessageListener).
 @PreAuthorize("hasRole('SERVICE')")
 public class TrainerWorkloadController {
     private final TrainerWorkloadService trainerWorkloadService;
 
     public TrainerWorkloadController(TrainerWorkloadService trainerWorkloadService) {
         this.trainerWorkloadService = trainerWorkloadService;
-    }
-
-    @PostMapping
-    @Timed(value = "trainer.workload.request.latency", description = "Process trainer workload latency", percentiles = {0.5, 0.95, 0.99})
-    @Operation(summary = "Process trainer workload",
-            description = "Accepts trainer workload data for ADD or DELETE action. For ADD, creates a new training record. For DELETE, removes the corresponding training record.")
-    @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "Workload processed successfully"),
-            @ApiResponse(responseCode = "400", description = "Validation failed - missing required fields or invalid data"),
-            @ApiResponse(responseCode = "401", description = "Not authenticated"),
-            @ApiResponse(responseCode = "403", description = "Access denied")
-    })
-    public ResponseEntity<Void> processWorkload(
-            @Valid @RequestBody TrainerWorkloadRequestDto request) {
-        trainerWorkloadService.processWorkload(request);
-        return new ResponseEntity<>(HttpStatus.OK);
     }
 
     @GetMapping("/summary/{username}")
