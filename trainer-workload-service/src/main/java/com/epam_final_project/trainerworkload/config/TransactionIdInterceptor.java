@@ -1,5 +1,6 @@
 package com.epam_final_project.trainerworkload.config;
 
+import com.epam_final_project.trainerworkload.logging.TransactionIds;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -8,18 +9,22 @@ import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-import java.util.UUID;
-
+/**
+ * Transaction-level logging of REST calls: {@code [TRANSACTION START]} / {@code [TRANSACTION END]} with the
+ * transaction ID in the MDC for every line in between. The ID is the caller's {@code X-Transaction-ID} (the main
+ * app sends the ID of the request that asked for the summary) when it is usable, otherwise a new one; it is
+ * echoed in the response header.
+ */
 @Component
 public class TransactionIdInterceptor implements HandlerInterceptor {
     private static final Logger log = LoggerFactory.getLogger(TransactionIdInterceptor.class);
-    private static final String TRANSACTION_ID_KEY = "transactionId";
+    private static final String TRANSACTION_ID_KEY = TransactionIds.MDC_KEY;
     private static final String START_TIME_ATTRIBUTE = "transactionStartTime";
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        // Generate unique transaction ID
-        String transactionId = UUID.randomUUID().toString();
+        // Continue the caller's transaction when it sent a usable ID, otherwise start a new one
+        String transactionId = TransactionIds.reuseOrCreate(request.getHeader(TransactionIds.HEADER));
 
         // Store in MDC
         MDC.put(TRANSACTION_ID_KEY, transactionId);
@@ -37,7 +42,7 @@ public class TransactionIdInterceptor implements HandlerInterceptor {
         log.info("[TRANSACTION START] method={} uri={} transactionId={}", method, fullUri, transactionId);
 
         // Add transaction ID to response header for downstream propagation
-        response.setHeader("X-Transaction-ID", transactionId);
+        response.setHeader(TransactionIds.HEADER, transactionId);
 
         return true;
     }

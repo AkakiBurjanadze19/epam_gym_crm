@@ -46,6 +46,31 @@ class TransactionIdInterceptorTest {
     }
 
     @Test
+    void preHandle_shouldContinueTheCallersTransaction_whenItSendsAUsableId() throws Exception {
+        when(request.getHeader("X-Transaction-ID")).thenReturn("3f2b8c1e-5d4a-4b7f-9e1c-2a6d8f0b4c3e");
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/api/trainer-workload/summary/jane.trainer");
+
+        interceptor.preHandle(request, response, null);
+
+        assertEquals("3f2b8c1e-5d4a-4b7f-9e1c-2a6d8f0b4c3e", MDC.get("transactionId"));
+        verify(response).setHeader("X-Transaction-ID", "3f2b8c1e-5d4a-4b7f-9e1c-2a6d8f0b4c3e");
+    }
+
+    @Test
+    void preHandle_shouldStartANewTransaction_whenTheCallersIdIsUnsafe() throws Exception {
+        when(request.getHeader("X-Transaction-ID")).thenReturn("x\nINFO forged line");
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/api/trainer-workload/summary/jane.trainer");
+
+        interceptor.preHandle(request, response, null);
+
+        String transactionId = MDC.get("transactionId");
+        assertTrue(transactionId.matches("[0-9a-f-]{36}"), transactionId);
+        verify(response).setHeader("X-Transaction-ID", transactionId);
+    }
+
+    @Test
     void preHandle_shouldSetTransactionIdInResponseHeader() throws Exception {
         when(request.getMethod()).thenReturn("POST");
         when(request.getRequestURI()).thenReturn("/api/workload");

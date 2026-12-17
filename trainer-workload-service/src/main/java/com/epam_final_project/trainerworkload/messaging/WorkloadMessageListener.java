@@ -1,6 +1,7 @@
 package com.epam_final_project.trainerworkload.messaging;
 
 import com.epam_final_project.trainerworkload.dto.request.TrainerWorkloadRequestDto;
+import com.epam_final_project.trainerworkload.logging.TransactionIds;
 import com.epam_final_project.trainerworkload.service.TrainerWorkloadService;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -32,11 +33,10 @@ import org.springframework.stereotype.Component;
 public class WorkloadMessageListener {
 
     /** JMS property with the X-Transaction-ID of the main-app request that caused the message. */
-    public static final String TRANSACTION_ID_PROPERTY = "transactionId";
+    public static final String TRANSACTION_ID_PROPERTY = TransactionIds.MESSAGE_PROPERTY;
     /** ActiveMQ's delivery count: 1 for the first delivery, +1 for each redelivery. */
     static final String DELIVERY_COUNT_PROPERTY = "JMSXDeliveryCount";
 
-    private static final String TRANSACTION_ID_MDC_KEY = "transactionId";
     private static final Logger log = LoggerFactory.getLogger(WorkloadMessageListener.class);
 
     private final WorkloadMessageReader reader;
@@ -57,29 +57,57 @@ public class WorkloadMessageListener {
         this.maxDeliveryAttempts = properties.maxDeliveryAttempts();
     }
 
+    /**
+     * One message = one transaction in the logs: {@code [TRANSACTION START]} and {@code [TRANSACTION END]} (with the
+     * outcome and duration) frame the {@code [OPERATION]} lines of the service and repository, and every line
+     * carries the main app's transaction ID through the MDC. A message without a usable ID gets a new one.
+     */
     @JmsListener(destination = "${app.jms.queues.workload}", containerFactory = WorkloadJmsConfig.LISTENER_FACTORY)
     public void onMessage(Message<?> message) {
-        Object transactionId = message.getHeaders().get(TRANSACTION_ID_PROPERTY);
-        if (transactionId != null) {
-            MDC.put(TRANSACTION_ID_MDC_KEY, transactionId.toString());
+        Object received = message.getHeaders().get(TRANSACTION_ID_PROPERTY);
+        String transactionId = TransactionIds.reuseOrCreate(received);
+        MDC.put(TransactionIds.MDC_KEY, transactionId);
+        Object messageId = message.getHeaders().get(JmsHeaders.MESSAGE_ID);
+        int deliveryCount = deliveryCount(message);
+        long start = System.nanoTime();
+        if (!transactionId.equals(received)) {
+            log.info("Message {} has no usable transactionId property, using a new one", messageId);
         }
+        log.info("[TRANSACTION START] message={} delivery={} transactionId={}", messageId, deliveryCount,
+                transactionId);
+        Outcome outcome = Outcome.FAILED;
         try {
-            handle(message);
+            outcome = handle(message, deliveryCount, messageId);
         } finally {
-            MDC.remove(TRANSACTION_ID_MDC_KEY);
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            if (outcome == Outcome.FAILED) {
+                log.warn("[TRANSACTION END] message={} outcome={} duration={}ms transactionId={}", messageId,
+                        outcome, millis, transactionId);
+            } else {
+                log.info("[TRANSACTION END] message={} outcome={} duration={}ms transactionId={}", messageId,
+                        outcome, millis, transactionId);
+            }
+            MDC.remove(TransactionIds.MDC_KEY);
         }
     }
 
-    private void handle(Message<?> message) {
-        int deliveryCount = deliveryCount(message);
-        Object messageId = message.getHeaders().get(JmsHeaders.MESSAGE_ID);
+    /** How a delivery ended. */
+    enum Outcome {
+        /** Applied (or recognised as a duplicate) and acknowledged. */
+        PROCESSED,
+        /** Moved to the dead letter queue and acknowledged. */
+        DEAD_LETTERED,
+        /** Rolled back: ActiveMQ redelivers it. */
+        FAILED
+    }
 
+    private Outcome handle(Message<?> message, int deliveryCount, Object messageId) {
         TrainerWorkloadRequestDto request;
         try {
             request = reader.read(message);
         } catch (InvalidWorkloadMessageException e) {
             deadLetterPublisher.deadLetter(message, e.getReason(), e.getMessage(), deliveryCount);
-            return;
+            return Outcome.DEAD_LETTERED;
         }
 
         try {
@@ -88,7 +116,7 @@ public class WorkloadMessageListener {
             if (deliveryCount >= maxDeliveryAttempts) {
                 deadLetterPublisher.deadLetter(message, DeadLetterReason.RETRIES_EXHAUSTED,
                         e.getClass().getSimpleName() + ": " + e.getMessage(), deliveryCount);
-                return;
+                return Outcome.DEAD_LETTERED;
             }
             log.warn("Processing workload message {} (training {}) failed on delivery {}/{}, will be redelivered: {}",
                     messageId, request.trainingId(), deliveryCount, maxDeliveryAttempts, e.toString());
@@ -101,6 +129,7 @@ public class WorkloadMessageListener {
             log.info("Workload message {} (training {}) processed on delivery {}", messageId, request.trainingId(),
                     deliveryCount);
         }
+        return Outcome.PROCESSED;
     }
 
     /**
