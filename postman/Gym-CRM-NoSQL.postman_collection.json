@@ -1,0 +1,1390 @@
+{
+  "info": {
+    "_postman_id": "d6a0243c-3ea9-5967-ab82-9da53d3e02e9",
+    "name": "Gym CRM - NoSQL (MongoDB workload)",
+    "description": "Verifies the trainer workload service's MongoDB storage end to end against the Docker Compose stack.\n\nImport this collection and `Gym-CRM-NoSQL.postman_environment.json`, select the environment, fill in `amqJmsUser` / `amqPassword` (from .env), then run the folders in order (Collection Runner works for folders 0-2 and 4; folder 3 needs a training ID from PostgreSQL, folder 5 a container restart).\n\nSee the data in a GUI: `docker compose --profile tools up -d mongo-express`, then http://localhost:8081 (login MONGO_USERNAME / MONGO_PASSWORD) \u2192 database `trainer_workload` \u2192 collection `trainer_training_summaries`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Health",
+      "description": "Everything up? Run after `docker compose up -d --build`.",
+      "item": [
+        {
+          "name": "App health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/actuator/health",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('app is UP', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('UP'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Workload service health (includes MongoDB)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workloadUrl}}/actuator/health",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Overall status of the workload service. It includes Spring Boot's MongoDB health indicator, so DOWN here usually means MongoDB is unreachable or the credentials are wrong."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workload service is UP', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('UP'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Training types",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/training_types",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('six training types', () => { pm.response.to.have.status(200); pm.expect(pm.response.json()).to.have.lengthOf(6); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Users",
+      "description": "Registers a fresh trainer and trainee (random suffix, so the folder can be run again), logs both in, activates the trainer and assigns it to the trainee.",
+      "item": [
+        {
+          "name": "Register trainer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Jane\",\n  \"lastName\": \"Smith{{suffix}}\",\n  \"specialization\": \"Strength Training\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// new random letters per run: names must be unique",
+                  "const letters = 'abcdefghijklmnopqrstuvwxyz';",
+                  "let suffix = '';",
+                  "for (let i = 0; i < 6; i++) suffix += letters[Math.floor(Math.random() * letters.length)];",
+                  "pm.environment.set('suffix', suffix);",
+                  "pm.environment.set('trainerFirstName', 'Jane');",
+                  "pm.environment.set('trainerLastName', 'Smith' + suffix);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('trainerUsername', body.username);",
+                  "pm.environment.set('trainerPassword', body.password);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register trainee",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainees",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"John\",\n  \"lastName\": \"Doe{{suffix}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('traineeUsername', body.username);",
+                  "pm.environment.set('traineePassword', body.password);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login trainer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{trainerUsername}}\",\n  \"password\": \"{{trainerPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('trainerToken', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login trainee",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{traineeUsername}}\",\n  \"password\": \"{{traineePassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.environment.set('traineeToken', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Activate trainer (becomes trainerStatus)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isActive\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assign trainer to trainee",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainees/{{traineeUsername}}/trainers",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  \"{{trainerUsername}}\"\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{traineeToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('trainer assigned', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().map(t => t.username)).to.include(pm.environment.get('trainerUsername'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Trainings -> MongoDB",
+      "description": "Three trainings: two in January 2024 (60 + 30), one in March 2024 (45). Then the summary read back through the main app, which proxies the workload service (data from MongoDB).\n\nIn the GUI (mongo-express, http://localhost:8081 \u2192 trainer_workload \u2192 trainer_training_summaries) the trainer's document now has years: [{year: 2024, months: [{month: 1, trainingsSummaryDuration: 90}, {month: 3, trainingsSummaryDuration: 45}]}], three trainings marked ADD and version 2.",
+      "item": [
+        {
+          "name": "Create training 2024-01-15 (60 min)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainings",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"traineeUsername\": \"{{traineeUsername}}\",\n  \"trainerUsername\": \"{{trainerUsername}}\",\n  \"trainingName\": \"Postman 1\",\n  \"trainingDate\": \"2024-01-15\",\n  \"trainingDuration\": 60\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{traineeToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Saves the training, writes an ADD to the outbox and publishes it to ActiveMQ after the commit. The workload service consumes it and updates the trainer's MongoDB document. The response's X-Transaction-ID is stored as txCreate1: find it in the workload logs (`docker compose logs trainer-workload-service | grep <id>`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const tx = pm.response.headers.get('X-Transaction-ID');",
+                  "pm.test('response carries X-Transaction-ID', () => pm.expect(tx).to.be.a('string').and.not.empty);",
+                  "pm.environment.set('txCreate1', tx);",
+                  "console.log('txCreate1 =', tx, '-> docker compose logs trainer-workload-service | grep ' + tx);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create training 2024-01-20 (30 min)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainings",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"traineeUsername\": \"{{traineeUsername}}\",\n  \"trainerUsername\": \"{{trainerUsername}}\",\n  \"trainingName\": \"Postman 2\",\n  \"trainingDate\": \"2024-01-20\",\n  \"trainingDuration\": 30\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{traineeToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Saves the training, writes an ADD to the outbox and publishes it to ActiveMQ after the commit. The workload service consumes it and updates the trainer's MongoDB document. The response's X-Transaction-ID is stored as txCreate2: find it in the workload logs (`docker compose logs trainer-workload-service | grep <id>`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const tx = pm.response.headers.get('X-Transaction-ID');",
+                  "pm.test('response carries X-Transaction-ID', () => pm.expect(tx).to.be.a('string').and.not.empty);",
+                  "pm.environment.set('txCreate2', tx);",
+                  "console.log('txCreate2 =', tx, '-> docker compose logs trainer-workload-service | grep ' + tx);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create training 2024-03-10 (45 min)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{appUrl}}/api/trainings",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"traineeUsername\": \"{{traineeUsername}}\",\n  \"trainerUsername\": \"{{trainerUsername}}\",\n  \"trainingName\": \"Postman 3\",\n  \"trainingDate\": \"2024-03-10\",\n  \"trainingDuration\": 45\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{traineeToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Saves the training, writes an ADD to the outbox and publishes it to ActiveMQ after the commit. The workload service consumes it and updates the trainer's MongoDB document. The response's X-Transaction-ID is stored as txCreate3: find it in the workload logs (`docker compose logs trainer-workload-service | grep <id>`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const tx = pm.response.headers.get('X-Transaction-ID');",
+                  "pm.test('response carries X-Transaction-ID', () => pm.expect(tx).to.be.a('string').and.not.empty);",
+                  "pm.environment.set('txCreate3', tx);",
+                  "console.log('txCreate3 =', tx, '-> docker compose logs trainer-workload-service | grep ' + tx);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Workload summary (all years)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/workload",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "503 within the first minute after startup = Eureka warm-up (the app can't find the workload service yet); send again."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The workload service consumes the message asynchronously: give it a moment",
+                  "setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function monthTotal(json, year, month) {",
+                  "    const y = (json.yearlySummaries || []).find(s => s.year === year);",
+                  "    if (!y) return 0;",
+                  "    const m = y.monthlySummaries.find(s => s.month === month);",
+                  "    return m ? m.trainingSummaryDuration : 0;",
+                  "}",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('trainer data from the document', () => {",
+                  "    pm.expect(json.trainerUsername).to.eql(pm.environment.get('trainerUsername'));",
+                  "    pm.expect(json.trainerFirstName).to.eql('Jane');",
+                  "    pm.expect(json.trainerLastName).to.eql(pm.environment.get('trainerLastName'));",
+                  "    pm.expect(json.trainerStatus).to.eql(true);",
+                  "});",
+                  "pm.test('January 2024 = 60 + 30 = 90', () => pm.expect(monthTotal(json, 2024, 1)).to.eql(90));",
+                  "pm.test('March 2024 = 45', () => pm.expect(monthTotal(json, 2024, 3)).to.eql(45));",
+                  "pm.environment.set('txRead', pm.response.headers.get('X-Transaction-ID'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Workload summary 2024",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/workload?year=2024",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "pm.test('only 2024, months in order', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(json.yearlySummaries).to.have.lengthOf(1);",
+                  "    pm.expect(json.yearlySummaries[0].monthlySummaries.map(m => m.month)).to.eql([1, 3]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Delete -> subtract",
+      "description": "Deleting the March training sends a DELETE: the workload service subtracts 45 minutes, and the month (now 0) disappears from the document.\n\nThe API never returns training IDs. Get it from PostgreSQL and put it into the environment variable `trainingId` before sending the DELETE:\n\n```\ndocker compose exec -T postgres psql -U gymcrm_user -d gymcrm -tA -c \"SELECT t.id FROM trainings t JOIN users u ON u.id = t.trainer_id WHERE u.username = '<trainerUsername>' AND t.training_date = '2024-03-10'\"\n```",
+      "item": [
+        {
+          "name": "Delete the March training",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{appUrl}}/api/trainings/{{trainingId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.environment.get('trainingId')) {",
+                  "    throw new Error(\"Set the environment variable trainingId first (see this folder's description: SELECT t.id ... training_date = '2024-03-10')\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.environment.unset('trainingId'); // one training ID per run"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Workload summary after delete",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/workload",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The workload service consumes the message asynchronously: give it a moment",
+                  "setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function monthTotal(json, year, month) {",
+                  "    const y = (json.yearlySummaries || []).find(s => s.year === year);",
+                  "    if (!y) return 0;",
+                  "    const m = y.monthlySummaries.find(s => s.month === month);",
+                  "    return m ? m.trainingSummaryDuration : 0;",
+                  "}",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('January still 90', () => pm.expect(monthTotal(json, 2024, 1)).to.eql(90));",
+                  "pm.test('March removed', () => pm.expect(monthTotal(json, 2024, 3)).to.eql(0));",
+                  "// snapshot for the persistence check (folder 5)",
+                  "pm.environment.set('workloadSnapshot', JSON.stringify(json));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Messages straight to ActiveMQ (idempotency, DLQ)",
+      "description": "Sends workload messages directly to `trainer.workload.queue` through ActiveMQ's Jolokia API (as the main app would), to show what the outbox and REST flow can't easily produce: duplicates, a DELETE before its ADD, and an invalid message.\n\nNeeds `amqJmsUser` (= ACTIVEMQ_USERNAME) and `amqPassword` (= ACTIVEMQ_PASSWORD) in the environment; the console/Jolokia login is `admin` / ACTIVEMQ_PASSWORD.\n\nThe trainings use fake IDs and June 2025 so they don't mix with folders 2-3. Each message carries a `transactionId` property (`postman-...`): grep the workload logs for it to see the `[TRANSACTION START]`, `[OPERATION] ...` and `[TRANSACTION END]` lines.",
+      "item": [
+        {
+          "name": "Send ADD (new training, June 2025, 60 min)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "{{jolokiaBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A new training: adds 60 min to June 2025."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const amqUser = pm.environment.get('amqJmsUser');",
+                  "const amqPassword = pm.environment.get('amqPassword');",
+                  "if (!amqUser || !amqPassword) {",
+                  "    throw new Error('Set amqJmsUser (ACTIVEMQ_USERNAME) and amqPassword (ACTIVEMQ_PASSWORD) in the environment');",
+                  "}",
+                  "function workloadMessage(trainingId, action, overrides) {",
+                  "    return Object.assign({",
+                  "        trainingId: trainingId,",
+                  "        trainerUsername: pm.environment.get('trainerUsername'),",
+                  "        trainerFirstName: pm.environment.get('trainerFirstName'),",
+                  "        trainerLastName: pm.environment.get('trainerLastName'),",
+                  "        isActive: true,",
+                  "        trainingDate: '2025-06-15',",
+                  "        trainingDuration: 60,",
+                  "        actionType: action",
+                  "    }, overrides || {});",
+                  "}",
+                  "function jolokiaSend(body, transactionId) {",
+                  "    // sendTextMessage(properties, body, user, password): the broker requires JMS credentials",
+                  "    return JSON.stringify({",
+                  "        type: 'exec',",
+                  "        mbean: 'org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName=' + pm.environment.get('workloadQueue'),",
+                  "        operation: 'sendTextMessage(java.util.Map,java.lang.String,java.lang.String,java.lang.String)',",
+                  "        arguments: [{ _type: 'trainerWorkload', transactionId: transactionId }, body, amqUser, amqPassword]",
+                  "    });",
+                  "}",
+                  "",
+                  "const id = Date.now();",
+                  "pm.environment.set('fakeTrainingId1', id);",
+                  "pm.environment.set('txMessage', 'postman-add-' + id);",
+                  "pm.variables.set('jolokiaBody', jolokiaSend(JSON.stringify(workloadMessage(id, 'ADD')), 'postman-add-' + id));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('broker accepted the message (Jolokia status 200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status, JSON.stringify(pm.response.json())).to.eql(200);",
+                  "});",
+                  "",
+                  "console.log('docker compose logs trainer-workload-service | grep ' + pm.environment.get('txMessage'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send the same ADD again (duplicate)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "{{jolokiaBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Same trainingId: the document already records it as ADD, so nothing changes (log: `ignoring duplicate ADD`)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const amqUser = pm.environment.get('amqJmsUser');",
+                  "const amqPassword = pm.environment.get('amqPassword');",
+                  "if (!amqUser || !amqPassword) {",
+                  "    throw new Error('Set amqJmsUser (ACTIVEMQ_USERNAME) and amqPassword (ACTIVEMQ_PASSWORD) in the environment');",
+                  "}",
+                  "function workloadMessage(trainingId, action, overrides) {",
+                  "    return Object.assign({",
+                  "        trainingId: trainingId,",
+                  "        trainerUsername: pm.environment.get('trainerUsername'),",
+                  "        trainerFirstName: pm.environment.get('trainerFirstName'),",
+                  "        trainerLastName: pm.environment.get('trainerLastName'),",
+                  "        isActive: true,",
+                  "        trainingDate: '2025-06-15',",
+                  "        trainingDuration: 60,",
+                  "        actionType: action",
+                  "    }, overrides || {});",
+                  "}",
+                  "function jolokiaSend(body, transactionId) {",
+                  "    // sendTextMessage(properties, body, user, password): the broker requires JMS credentials",
+                  "    return JSON.stringify({",
+                  "        type: 'exec',",
+                  "        mbean: 'org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName=' + pm.environment.get('workloadQueue'),",
+                  "        operation: 'sendTextMessage(java.util.Map,java.lang.String,java.lang.String,java.lang.String)',",
+                  "        arguments: [{ _type: 'trainerWorkload', transactionId: transactionId }, body, amqUser, amqPassword]",
+                  "    });",
+                  "}",
+                  "",
+                  "const id = pm.environment.get('fakeTrainingId1');",
+                  "pm.variables.set('jolokiaBody', jolokiaSend(JSON.stringify(workloadMessage(id, 'ADD')), 'postman-dup-' + id));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('broker accepted the message (Jolokia status 200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status, JSON.stringify(pm.response.json())).to.eql(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send DELETE before its ADD (tombstone)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "{{jolokiaBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Unknown training: nothing to subtract, the DELETE is recorded (log: `no ADD recorded ..., stored the DELETE only`)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const amqUser = pm.environment.get('amqJmsUser');",
+                  "const amqPassword = pm.environment.get('amqPassword');",
+                  "if (!amqUser || !amqPassword) {",
+                  "    throw new Error('Set amqJmsUser (ACTIVEMQ_USERNAME) and amqPassword (ACTIVEMQ_PASSWORD) in the environment');",
+                  "}",
+                  "function workloadMessage(trainingId, action, overrides) {",
+                  "    return Object.assign({",
+                  "        trainingId: trainingId,",
+                  "        trainerUsername: pm.environment.get('trainerUsername'),",
+                  "        trainerFirstName: pm.environment.get('trainerFirstName'),",
+                  "        trainerLastName: pm.environment.get('trainerLastName'),",
+                  "        isActive: true,",
+                  "        trainingDate: '2025-06-15',",
+                  "        trainingDuration: 60,",
+                  "        actionType: action",
+                  "    }, overrides || {});",
+                  "}",
+                  "function jolokiaSend(body, transactionId) {",
+                  "    // sendTextMessage(properties, body, user, password): the broker requires JMS credentials",
+                  "    return JSON.stringify({",
+                  "        type: 'exec',",
+                  "        mbean: 'org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName=' + pm.environment.get('workloadQueue'),",
+                  "        operation: 'sendTextMessage(java.util.Map,java.lang.String,java.lang.String,java.lang.String)',",
+                  "        arguments: [{ _type: 'trainerWorkload', transactionId: transactionId }, body, amqUser, amqPassword]",
+                  "    });",
+                  "}",
+                  "",
+                  "const id = Date.now() + 1;",
+                  "pm.environment.set('fakeTrainingId2', id);",
+                  "pm.variables.set('jolokiaBody', jolokiaSend(JSON.stringify(workloadMessage(id, 'DELETE', { trainingDuration: 30 })), 'postman-del-' + id));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('broker accepted the message (Jolokia status 200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status, JSON.stringify(pm.response.json())).to.eql(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send the late ADD (ignored)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "{{jolokiaBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Its DELETE came first, so this ADD is ignored (log: `ignoring late ADD of a deleted training`)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const amqUser = pm.environment.get('amqJmsUser');",
+                  "const amqPassword = pm.environment.get('amqPassword');",
+                  "if (!amqUser || !amqPassword) {",
+                  "    throw new Error('Set amqJmsUser (ACTIVEMQ_USERNAME) and amqPassword (ACTIVEMQ_PASSWORD) in the environment');",
+                  "}",
+                  "function workloadMessage(trainingId, action, overrides) {",
+                  "    return Object.assign({",
+                  "        trainingId: trainingId,",
+                  "        trainerUsername: pm.environment.get('trainerUsername'),",
+                  "        trainerFirstName: pm.environment.get('trainerFirstName'),",
+                  "        trainerLastName: pm.environment.get('trainerLastName'),",
+                  "        isActive: true,",
+                  "        trainingDate: '2025-06-15',",
+                  "        trainingDuration: 60,",
+                  "        actionType: action",
+                  "    }, overrides || {});",
+                  "}",
+                  "function jolokiaSend(body, transactionId) {",
+                  "    // sendTextMessage(properties, body, user, password): the broker requires JMS credentials",
+                  "    return JSON.stringify({",
+                  "        type: 'exec',",
+                  "        mbean: 'org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName=' + pm.environment.get('workloadQueue'),",
+                  "        operation: 'sendTextMessage(java.util.Map,java.lang.String,java.lang.String,java.lang.String)',",
+                  "        arguments: [{ _type: 'trainerWorkload', transactionId: transactionId }, body, amqUser, amqPassword]",
+                  "    });",
+                  "}",
+                  "",
+                  "const id = pm.environment.get('fakeTrainingId2');",
+                  "pm.variables.set('jolokiaBody', jolokiaSend(JSON.stringify(workloadMessage(id, 'ADD', { trainingDuration: 30 })), 'postman-late-' + id));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('broker accepted the message (Jolokia status 200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status, JSON.stringify(pm.response.json())).to.eql(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Workload 2025: June counted once",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/workload?year=2025",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The workload service consumes the message asynchronously: give it a moment",
+                  "setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function monthTotal(json, year, month) {",
+                  "    const y = (json.yearlySummaries || []).find(s => s.year === year);",
+                  "    if (!y) return 0;",
+                  "    const m = y.monthlySummaries.find(s => s.month === month);",
+                  "    return m ? m.trainingSummaryDuration : 0;",
+                  "}",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('June 2025 = 60 (duplicate and late ADD ignored)', () => pm.expect(monthTotal(json, 2025, 6)).to.eql(60));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send an invalid message (goes to the DLQ)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "{{jolokiaBody}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Blank username and negative duration: rejected by validation and moved to `trainer.workload.dlq` at once (reason VALIDATION_FAILED); MongoDB is not touched."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const amqUser = pm.environment.get('amqJmsUser');",
+                  "const amqPassword = pm.environment.get('amqPassword');",
+                  "if (!amqUser || !amqPassword) {",
+                  "    throw new Error('Set amqJmsUser (ACTIVEMQ_USERNAME) and amqPassword (ACTIVEMQ_PASSWORD) in the environment');",
+                  "}",
+                  "function workloadMessage(trainingId, action, overrides) {",
+                  "    return Object.assign({",
+                  "        trainingId: trainingId,",
+                  "        trainerUsername: pm.environment.get('trainerUsername'),",
+                  "        trainerFirstName: pm.environment.get('trainerFirstName'),",
+                  "        trainerLastName: pm.environment.get('trainerLastName'),",
+                  "        isActive: true,",
+                  "        trainingDate: '2025-06-15',",
+                  "        trainingDuration: 60,",
+                  "        actionType: action",
+                  "    }, overrides || {});",
+                  "}",
+                  "function jolokiaSend(body, transactionId) {",
+                  "    // sendTextMessage(properties, body, user, password): the broker requires JMS credentials",
+                  "    return JSON.stringify({",
+                  "        type: 'exec',",
+                  "        mbean: 'org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName=' + pm.environment.get('workloadQueue'),",
+                  "        operation: 'sendTextMessage(java.util.Map,java.lang.String,java.lang.String,java.lang.String)',",
+                  "        arguments: [{ _type: 'trainerWorkload', transactionId: transactionId }, body, amqUser, amqPassword]",
+                  "    });",
+                  "}",
+                  "",
+                  "const body = { trainingId: Date.now() + 2, trainerUsername: '', trainerFirstName: 'X', trainerLastName: 'Y',",
+                  "               isActive: true, trainingDate: '2025-06-15', trainingDuration: -5, actionType: 'ADD' };",
+                  "pm.variables.set('jolokiaBody', jolokiaSend(JSON.stringify(body), 'postman-invalid-' + body.trainingId));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('broker accepted the message (Jolokia status 200)', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status, JSON.stringify(pm.response.json())).to.eql(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Queue statistics (workload queue and DLQ)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "http://localhost",
+                "description": "Jolokia only accepts requests with an Origin header"
+              }
+            ],
+            "url": "{{amqConsoleUrl}}/api/jolokia/",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"type\": \"read\",\n    \"mbean\": \"org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName={{workloadQueue}}\",\n    \"attribute\": [\n      \"QueueSize\",\n      \"ConsumerCount\",\n      \"EnqueueCount\",\n      \"DequeueCount\"\n    ]\n  },\n  {\n    \"type\": \"read\",\n    \"mbean\": \"org.apache.activemq:type=Broker,brokerName=localhost,destinationType=Queue,destinationName={{dlq}}\",\n    \"attribute\": [\n      \"QueueSize\"\n    ]\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "admin",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{amqPassword}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The workload service consumes the message asynchronously: give it a moment",
+                  "setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const [queue, dlq] = pm.response.json();",
+                  "pm.test('workload queue drained by its consumers', () => {",
+                  "    pm.expect(queue.value.QueueSize).to.eql(0);",
+                  "    pm.expect(queue.value.ConsumerCount).to.be.above(0);",
+                  "});",
+                  "pm.test('invalid message is in the DLQ', () => pm.expect(dlq.value.QueueSize).to.be.above(0));",
+                  "console.log('queue', JSON.stringify(queue.value), 'dlq', JSON.stringify(dlq.value));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Persistence check",
+      "description": "Proves the data is stored in MongoDB, not in memory:\n\n1. Run folders 1-3 (the summary after the delete is saved as `workloadSnapshot`).\n2. In a terminal: `docker compose restart trainer-workload-service mongo` and wait until `docker compose ps` shows both healthy.\n3. Send this request: the summary must be identical to the snapshot. Also refresh mongo-express: the document is still there.",
+      "item": [
+        {
+          "name": "Workload summary after restart = snapshot",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{appUrl}}/api/trainers/{{trainerUsername}}/workload?year=2024",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function monthTotal(json, year, month) {",
+                  "    const y = (json.yearlySummaries || []).find(s => s.year === year);",
+                  "    if (!y) return 0;",
+                  "    const m = y.monthlySummaries.find(s => s.month === month);",
+                  "    return m ? m.trainingSummaryDuration : 0;",
+                  "}",
+                  "",
+                  "const json = pm.response.json();",
+                  "const snapshot = JSON.parse(pm.environment.get('workloadSnapshot') || '{}');",
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('2024 unchanged after the restart', () => {",
+                  "    const year = s => (s.yearlySummaries || []).filter(y => y.year === 2024);",
+                  "    pm.expect(year(json)).to.eql(year(snapshot));",
+                  "});",
+                  "pm.test('January 2024 still 90', () => pm.expect(monthTotal(json, 2024, 1)).to.eql(90));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Workload service is internal",
+      "description": "The workload service's API needs a service token only the main app can mint; a trainer reads the summary through the main app.",
+      "item": [
+        {
+          "name": "Direct call without a service token -> 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workloadUrl}}/api/trainer-workload/summary/{{trainerUsername}}",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 with WWW-Authenticate: Bearer', () => {",
+                  "    pm.response.to.have.status(401);",
+                  "    pm.expect(pm.response.headers.get('WWW-Authenticate')).to.eql('Bearer');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Direct call with a user token -> 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workloadUrl}}/api/trainer-workload/summary/{{trainerUsername}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{trainerToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401: user tokens are not accepted', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
