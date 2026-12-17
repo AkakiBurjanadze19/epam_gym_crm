@@ -1,0 +1,46 @@
+{
+  "bsonType": "object",
+  "title": "Trainer's training summary",
+  "description": "One document per trainer: the summed duration of the trainer's trainings per year and month.",
+  "required": ["trainerUsername", "trainerFirstName", "trainerLastName", "trainerStatus", "years", "trainings", "version"],
+  "properties": {
+    "trainerUsername": { "bsonType": "string", "minLength": 1, "description": "Trainer username (unique)" },
+    "trainerFirstName": { "bsonType": "string", "minLength": 1, "description": "Trainer first name" },
+    "trainerLastName": { "bsonType": "string", "minLength": 1, "description": "Trainer last name" },
+    "trainerStatus": { "bsonType": "bool", "description": "Trainer status (active or not)" },
+    "years": {
+      "bsonType": "array",
+      "description": "Years list",
+      "items": {
+        "bsonType": "object",
+        "required": ["year", "months"],
+        "properties": {
+          "year": { "bsonType": "int", "minimum": 1, "maximum": 9999 },
+          "months": {
+            "bsonType": "array",
+            "description": "Months list",
+            "minItems": 1,
+            "items": {
+              "bsonType": "object",
+              "required": ["month", "trainingsSummaryDuration"],
+              "properties": {
+                "month": { "bsonType": "int", "minimum": 1, "maximum": 12 },
+                "trainingsSummaryDuration": {
+                  "bsonType": ["int", "long"],
+                  "minimum": 1,
+                  "description": "Trainings summary duration in minutes (number)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "trainings": {
+      "bsonType": "object",
+      "description": "Training ID -> last notification applied (idempotency of redelivered or reordered messages)",
+      "additionalProperties": { "enum": ["ADD", "DELETE"] }
+    },
+    "version": { "bsonType": ["int", "long"], "minimum": 0, "description": "Optimistic concurrency counter" }
+  }
+}

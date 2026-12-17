@@ -3,6 +3,7 @@ package com.epam_final_project.trainerworkload.controller;
 import com.epam_final_project.common.security.GymUserDetails;
 import com.epam_final_project.common.security.JwtService;
 import com.epam_final_project.common.security.UserType;
+import com.epam_final_project.trainerworkload.support.WithMongoContainer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -28,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.jwt.service-password=unused"
 })
 @AutoConfigureMockMvc
+@WithMongoContainer
 class WorkloadApiSecurityTest {
 
     private static final String SUMMARY = "/api/trainer-workload/summary/jane.trainer";

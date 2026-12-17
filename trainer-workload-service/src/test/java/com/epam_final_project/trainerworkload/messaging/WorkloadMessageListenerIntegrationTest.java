@@ -2,9 +2,12 @@ package com.epam_final_project.trainerworkload.messaging;
 
 import com.epam_final_project.trainerworkload.dto.request.TrainerWorkloadRequestDto;
 import com.epam_final_project.trainerworkload.dto.response.TrainerMonthlySummaryResponseDto;
-import com.epam_final_project.trainerworkload.repository.TrainerWorkloadRepository;
+import com.epam_final_project.trainerworkload.model.TrainerTrainingSummary;
+import com.epam_final_project.trainerworkload.model.TrainingAction;
+import com.epam_final_project.trainerworkload.repository.TrainerTrainingSummaryRepository;
 import com.epam_final_project.trainerworkload.service.TrainerWorkloadService;
 import com.epam_final_project.trainerworkload.service.impl.TrainerWorkloadServiceImpl;
+import com.epam_final_project.trainerworkload.support.WithMongoContainer;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.BytesMessage;
 import jakarta.jms.JMSException;
@@ -12,9 +15,12 @@ import jakarta.jms.Message;
 import jakarta.jms.TextMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jms.core.JmsTemplate;
@@ -24,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,20 +41,21 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The workload queue end to end against an embedded ActiveMQ broker: Spring's listener container, the
  * transacted session, ActiveMQ redelivery, the dead letter queue and several concurrent consumers.
- * Messages are sent the way the main app sends them (JSON text, {@code _type=trainerWorkload}).
+ * Messages are sent the way the main app sends them (JSON text, {@code _type=trainerWorkload}); results are read
+ * from the trainer documents in a real MongoDB (Testcontainers).
  */
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
         "app.jwt.secret=test-secret-key-for-testing-purposes-only-32-chars-min",
         "app.jwt.service-password=unused",
-        "spring.datasource.url=jdbc:h2:mem:workload_listener_it;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
-        "spring.jpa.show-sql=false",
         "logging.level.com.epam_final_project.trainerworkload=INFO",
         // four competing consumers in this instance
         "spring.jms.listener.min-concurrency=4",
         "spring.jms.listener.max-concurrency=4",
         "spring.jms.template.receive-timeout=10s"
 })
+@WithMongoContainer
+@ExtendWith(OutputCaptureExtension.class)
 class WorkloadMessageListenerIntegrationTest {
 
     private static final String QUEUE = "trainer.workload.queue";
@@ -58,7 +66,7 @@ class WorkloadMessageListenerIntegrationTest {
     private JmsTemplate jmsTemplate;
 
     @Autowired
-    private TrainerWorkloadRepository repository;
+    private TrainerTrainingSummaryRepository repository;
 
     @Autowired
     private MeterRegistry meterRegistry;
@@ -87,14 +95,18 @@ class WorkloadMessageListenerIntegrationTest {
         send(json(1001, trainer, "2024-05-10", 30, "ADD"));
         send(json(1002, trainer, "2024-05-10", 45, "ADD"));
         send(json(1002, trainer, "2024-05-10", 45, "ADD"));
-        awaitRows(1001L, 1002L);
+        awaitRecorded(trainer, 1001L, 1002L);
         send(json(1001, trainer, "2024-05-10", 30, "DELETE"));
         send(json(1001, trainer, "2024-05-10", 30, "DELETE"));
 
-        await().atMost(WAIT).until(() -> repository.findByTrainingId(1001L).orElseThrow().isDeleted());
+        await().atMost(WAIT).until(() -> action(trainer, 1001L).filter(TrainingAction.DELETE::equals).isPresent());
         await().atMost(WAIT).until(() -> workloadService.attempts(1001L) == 3 && workloadService.attempts(1002L) == 2);
         assertEquals(45, monthTotal(trainer, 2024, 5));
-        assertEquals(2, repository.findAll().stream().filter(r -> trainer.equals(r.getTrainerUsername())).count());
+        TrainerTrainingSummary document = repository.findByTrainerUsername(trainer).orElseThrow();
+        assertEquals(Map.of("1001", TrainingAction.DELETE, "1002", TrainingAction.ADD), document.getTrainings());
+        assertEquals("First", document.getTrainerFirstName());
+        assertEquals("Last", document.getTrainerLastName());
+        assertTrue(document.getTrainerStatus());
     }
 
     @Test
@@ -107,7 +119,7 @@ class WorkloadMessageListenerIntegrationTest {
             return m;
         });
 
-        awaitRows(1101L, 1102L);
+        awaitRecorded("tolerant.trainer", 1101L, 1102L);
         assertEquals(60, monthTotal("tolerant.trainer", 2024, 7));
     }
 
@@ -132,7 +144,7 @@ class WorkloadMessageListenerIntegrationTest {
         assertEquals(1, dead.getIntProperty(DeadLetterPublisher.DLQ_DELIVERY_COUNT), "no redelivery for invalid input");
         assertEquals("trainerWorkload", dead.getStringProperty("_type"));
         assertEquals("tx-malformed", dead.getStringProperty("transactionId"));
-        assertTrue(repository.findByTrainingId(1201L).isEmpty());
+        assertFalse(recordedAnywhere(1201L));
         assertEquals(1.0, deadLettered("MALFORMED_JSON"), 0.0);
     }
 
@@ -147,7 +159,7 @@ class WorkloadMessageListenerIntegrationTest {
         assertEquals("VALIDATION_FAILED", dead.getStringProperty(DeadLetterPublisher.DLQ_REASON));
         assertEquals("trainerUsername: Trainer username is required; trainingDuration: Training duration must be positive",
                 dead.getStringProperty(DeadLetterPublisher.DLQ_ERROR));
-        assertTrue(repository.findByTrainingId(1301L).isEmpty());
+        assertFalse(recordedAnywhere(1301L));
     }
 
     @Test
@@ -183,7 +195,7 @@ class WorkloadMessageListenerIntegrationTest {
 
         send(json(1501, "flaky.trainer", "2024-03-03", 50, "ADD"));
 
-        awaitRows(1501L);
+        awaitRecorded("flaky.trainer", 1501L);
         assertEquals(3, workloadService.attempts(1501L), "two failed deliveries, processed on the third");
         assertEquals(50, monthTotal("flaky.trainer", 2024, 3));
         assertEquals(redeliveredBefore + 1, meterRegistry.counter("workload.messages.redelivered").count(), 0.0);
@@ -205,7 +217,7 @@ class WorkloadMessageListenerIntegrationTest {
         // proves that ActiveMQ's JMSXDeliveryCount reaches the listener's headers
         assertEquals(maxAttempts, dead.getIntProperty(DeadLetterPublisher.DLQ_DELIVERY_COUNT));
         assertEquals(maxAttempts, workloadService.attempts(1601L));
-        assertTrue(repository.findByTrainingId(1601L).isEmpty());
+        assertFalse(recordedAnywhere(1601L));
     }
 
     // ------------------------------------------------------------- horizontal scaling: competing consumers
@@ -224,9 +236,42 @@ class WorkloadMessageListenerIntegrationTest {
         }
 
         await().atMost(Duration.ofSeconds(30)).until(() -> monthTotal(trainer, 2024, 9) == 1000
-                && repository.findAll().stream().filter(r -> trainer.equals(r.getTrainerUsername())).count() == 100);
+                && repository.findByTrainerUsername(trainer).orElseThrow().getTrainings().size() == 100);
         Set<String> consumerThreads = workloadService.threadsFor(trainer);
         assertTrue(consumerThreads.size() > 1, "messages were processed by several consumers: " + consumerThreads);
+    }
+
+    // ------------------------------------------------------------- logging: transaction + operation level
+
+    @Test
+    void logs_shouldFrameEachMessageAsATransaction_withTheMainAppsTransactionId(CapturedOutput output) {
+        jmsTemplate.convertAndSend(QUEUE, json(1701, "logged.trainer", "2024-04-04", 25, "ADD"), m -> {
+            m.setStringProperty("_type", "trainerWorkload");
+            m.setStringProperty("transactionId", "tx-from-main-app-1701");
+            return m;
+        });
+
+        awaitRecorded("logged.trainer", 1701L);
+        await().atMost(WAIT).until(() -> output.getOut().contains("[TRANSACTION END]")
+                && output.getOut().contains("outcome=PROCESSED duration="));
+        List<String> lines = output.getOut().lines().filter(l -> l.contains("tx-from-main-app-1701")).toList();
+        assertTrue(lines.stream().anyMatch(l -> l.contains("[TRANSACTION START]")), lines::toString);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("[OPERATION] process ADD trainer=logged.trainer")),
+                lines::toString);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("[OPERATION] created trainer document")), lines::toString);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("[TRANSACTION END]") && l.contains("outcome=PROCESSED")),
+                lines::toString);
+        assertFalse(output.getOut().contains("\"trainerFirstName\""), "message bodies are never logged");
+    }
+
+    @Test
+    void messageWithoutTransactionId_shouldGetANewOne(CapturedOutput output) {
+        send(json(1702, "anonymous.trainer", "2024-04-05", 15, "ADD"));
+
+        awaitRecorded("anonymous.trainer", 1702L);
+        await().atMost(WAIT).until(() -> output.getOut().contains("has no usable transactionId property"));
+        assertTrue(output.getOut().lines().anyMatch(l -> l.contains("[TRANSACTION START]")
+                && l.matches(".*transactionId=[0-9a-f-]{36}.*")));
     }
 
     // ------------------------------------------------------------- helpers
@@ -245,9 +290,17 @@ class WorkloadMessageListenerIntegrationTest {
                 .formatted(trainingId, trainer, date, duration, action);
     }
 
-    private void awaitRows(Long... trainingIds) {
+    private void awaitRecorded(String trainer, Long... trainingIds) {
         await().atMost(WAIT).until(() -> List.of(trainingIds).stream()
-                .allMatch(id -> repository.findByTrainingId(id).isPresent()));
+                .allMatch(id -> action(trainer, id).isPresent()));
+    }
+
+    private Optional<TrainingAction> action(String trainer, long trainingId) {
+        return repository.findByTrainerUsername(trainer).flatMap(document -> document.trainingAction(trainingId));
+    }
+
+    private boolean recordedAnywhere(long trainingId) {
+        return repository.findAll().stream().anyMatch(document -> document.trainingAction(trainingId).isPresent());
     }
 
     private int monthTotal(String trainer, int year, int month) {

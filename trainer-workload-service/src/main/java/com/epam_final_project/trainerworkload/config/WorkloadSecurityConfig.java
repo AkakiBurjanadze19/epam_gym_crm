@@ -24,8 +24,7 @@ import java.util.Arrays;
  *       before Spring MVC reads or validates the request (the controller's {@code @PreAuthorize} stays as a
  *       second line);</li>
  *   <li>public: actuator health/info/prometheus and Swagger UI / OpenAPI spec
- *       ({@link CommonSecurityAutoConfiguration#COMMON_PUBLIC_PATHS}), plus the H2 console when it is enabled
- *       (plain local run only);</li>
+ *       ({@link CommonSecurityAutoConfiguration#COMMON_PUBLIC_PATHS});</li>
  *   <li>everything else is denied: 401 without a service token, 403 with one.</li>
  * </ul>
  * Rejections are JSON ({@link WorkloadSecurityErrorHandler}). The bean names differ from the shared
@@ -48,9 +47,7 @@ public class WorkloadSecurityConfig {
     @Bean
     public SecurityFilterChain workloadSecurityFilterChain(HttpSecurity http,
                                                            WorkloadJwtAuthenticationFilter workloadJwtAuthenticationFilter,
-                                                           WorkloadSecurityErrorHandler errorHandler,
-                                                           @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled,
-                                                           @Value("${spring.h2.console.path:/h2-console}") String h2ConsolePath)
+                                                           WorkloadSecurityErrorHandler errorHandler)
             throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -62,26 +59,16 @@ public class WorkloadSecurityConfig {
                     auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
                     auth.requestMatchers(ant(API_PATHS)).hasRole("SERVICE");
                     auth.requestMatchers(ant(CommonSecurityAutoConfiguration.COMMON_PUBLIC_PATHS)).permitAll();
-                    if (h2ConsoleEnabled) {
-                        auth.requestMatchers(ant(h2ConsolePath + "/**")).permitAll();
-                    }
                     auth.anyRequest().denyAll();
                 })
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(errorHandler)
                         .accessDeniedHandler(errorHandler))
                 .addFilterBefore(workloadJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
-        if (h2ConsoleEnabled) {
-            // the console is a frameset served from this origin
-            http.headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()));
-        }
         return http.build();
     }
 
-    /**
-     * Plain path matchers. {@code requestMatchers(String...)} refuses to guess between Spring MVC and servlet paths
-     * once a second servlet (the H2 console) is registered.
-     */
+    /** Plain path matchers, independent of how Spring MVC maps its servlet. */
     private static RequestMatcher[] ant(String... patterns) {
         return Arrays.stream(patterns).map(AntPathRequestMatcher::antMatcher).toArray(RequestMatcher[]::new);
     }

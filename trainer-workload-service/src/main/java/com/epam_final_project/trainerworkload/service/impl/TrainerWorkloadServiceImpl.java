@@ -4,220 +4,215 @@ import com.epam_final_project.trainerworkload.dto.request.TrainerWorkloadRequest
 import com.epam_final_project.trainerworkload.dto.response.MonthlySummaryDto;
 import com.epam_final_project.trainerworkload.dto.response.TrainerMonthlySummaryResponseDto;
 import com.epam_final_project.trainerworkload.dto.response.YearlySummaryDto;
-import com.epam_final_project.trainerworkload.model.TrainerWorkload;
-import com.epam_final_project.trainerworkload.repository.MonthlySummaryProjection;
-import com.epam_final_project.trainerworkload.repository.TrainerWorkloadRepository;
-import com.epam_final_project.trainerworkload.repository.YearMonthSummaryProjection;
+import com.epam_final_project.trainerworkload.exception.WorkloadUpdateConflictException;
+import com.epam_final_project.trainerworkload.model.MonthSummary;
+import com.epam_final_project.trainerworkload.model.TrainerTrainingSummary;
+import com.epam_final_project.trainerworkload.model.TrainingAction;
+import com.epam_final_project.trainerworkload.model.YearSummary;
+import com.epam_final_project.trainerworkload.repository.TrainerTrainingSummaryRepository;
 import com.epam_final_project.trainerworkload.service.TrainerWorkloadService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.ConcurrencyFailureException;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
+/**
+ * Applies workload notifications to the trainer's training summary document in MongoDB:
+ * <ol>
+ *   <li>find the trainer's document by username;</li>
+ *   <li>if there is none, start a new one (year and month taken from the training date);</li>
+ *   <li>find the training's year/month and add the training duration to its trainings summary duration
+ *       (DELETE: subtract it);</li>
+ *   <li>save the document.</li>
+ * </ol>
+ * The document remembers the last action per training ID, so a redelivered or reordered notification changes
+ * nothing twice. Several consumers may update the same trainer at once: a write only succeeds if the document is
+ * unchanged since it was read (version check, unique username on insert); otherwise the notification is applied
+ * again to a fresh read, up to {@code app.workload.max-update-attempts} times.
+ */
 @Service
 public class TrainerWorkloadServiceImpl implements TrainerWorkloadService {
     private static final Logger log = LoggerFactory.getLogger(TrainerWorkloadServiceImpl.class);
 
-    private final TrainerWorkloadRepository trainerWorkloadRepository;
-    private final TransactionTemplate requiresNew;
+    private final TrainerTrainingSummaryRepository repository;
+    private final int maxUpdateAttempts;
 
-    public TrainerWorkloadServiceImpl(TrainerWorkloadRepository trainerWorkloadRepository,
-                                      PlatformTransactionManager transactionManager) {
-        this.trainerWorkloadRepository = trainerWorkloadRepository;
-        this.requiresNew = new TransactionTemplate(transactionManager);
-        this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    public TrainerWorkloadServiceImpl(TrainerTrainingSummaryRepository repository,
+                                      @Value("${app.workload.max-update-attempts:10}") int maxUpdateAttempts) {
+        if (maxUpdateAttempts < 1) {
+            throw new IllegalArgumentException("app.workload.max-update-attempts must be at least 1");
+        }
+        this.repository = repository;
+        this.maxUpdateAttempts = maxUpdateAttempts;
     }
 
-    /**
-     * Applies one notification in its own transaction. Notifications for the same training ID all read and write
-     * that training's single row (unique {@code training_id}), so two that race (a redelivered ADD and a live DELETE,
-     * or two deliveries of one ADD) both try to insert it and the database lets only one through. The loser fails
-     * with a constraint violation (or a lock timeout) and is applied once more in a new transaction, where it sees
-     * the winner's committed row and turns into an update or a no-op. The caller gets 200 either way.
-     */
     @Override
     public void processWorkload(TrainerWorkloadRequestDto request) {
-        log.info("Processing workload for trainer: {}, action: {}, training: {}, date: {}, duration: {}",
-                request.trainerUsername(), request.actionType(), request.trainingId(), request.trainingDate(),
-                request.trainingDuration());
-        try {
-            requiresNew.executeWithoutResult(status -> apply(request));
-        } catch (DataIntegrityViolationException | ConcurrencyFailureException e) {
-            log.info("Concurrent notification for training {} won the race ({}), applying {} again",
-                    request.trainingId(), e.getClass().getSimpleName(), request.actionType());
-            requiresNew.executeWithoutResult(status -> apply(request));
+        log.info("[OPERATION] process {} trainer={} training={} date={} duration={}min", request.actionType(),
+                request.trainerUsername(), request.trainingId(), request.trainingDate(), request.trainingDuration());
+        for (int attempt = 1; attempt <= maxUpdateAttempts; attempt++) {
+            if (tryApply(request)) {
+                return;
+            }
+            log.info("[OPERATION] trainer {} document changed concurrently, applying {} again (attempt {}/{})",
+                    request.trainerUsername(), request.actionType(), attempt + 1, maxUpdateAttempts);
         }
+        log.warn("[OPERATION] giving up on {} for trainer {} after {} conflicting attempts", request.actionType(),
+                request.trainerUsername(), maxUpdateAttempts);
+        throw new WorkloadUpdateConflictException(request.trainerUsername(), maxUpdateAttempts);
     }
 
-    private void apply(TrainerWorkloadRequestDto request) {
+    /** One read-modify-write. {@code false} when another consumer changed the document first. */
+    private boolean tryApply(TrainerWorkloadRequestDto request) {
+        String username = request.trainerUsername();
+        Optional<TrainerTrainingSummary> found = repository.findByTrainerUsername(username);
+        log.debug("[OPERATION] find trainer document username={} found={}", username, found.isPresent());
+
+        TrainerTrainingSummary summary = found.orElseGet(() -> TrainerTrainingSummary.newFor(username));
+        if (!apply(summary, request)) {
+            return true;
+        }
+        summary.updateTrainer(request.trainerFirstName(), request.trainerLastName(), request.isActive());
+
+        if (found.isEmpty()) {
+            try {
+                repository.create(summary);
+            } catch (DuplicateKeyException e) {
+                log.debug("[OPERATION] trainer {} document was created by another consumer", username);
+                return false;
+            }
+            log.info("[OPERATION] created trainer document username={}", username);
+            return true;
+        }
+        if (!repository.updateByUsername(summary)) {
+            return false;
+        }
+        log.info("[OPERATION] saved trainer document username={} version={}", username, summary.getVersion());
+        return true;
+    }
+
+    /** Changes the document in memory. {@code false} when the notification changes nothing (duplicate, late). */
+    private boolean apply(TrainerTrainingSummary summary, TrainerWorkloadRequestDto request) {
+        int year = request.trainingDate().getYear();
+        int month = request.trainingDate().getMonthValue();
+        int duration = request.trainingDuration();
         boolean add = request.actionType() == TrainerWorkloadRequestDto.ActionType.ADD;
-        if (request.trainingId() == null) {
-            if (add) {
-                addLegacy(request);
-            } else {
-                deleteLegacy(request);
-            }
-        } else if (add) {
-            add(request);
-        } else {
-            delete(request);
-        }
-    }
-
-    private void add(TrainerWorkloadRequestDto request) {
         Long trainingId = request.trainingId();
-        Optional<TrainerWorkload> existing = trainerWorkloadRepository.findByTrainingId(trainingId);
-        if (existing.isPresent()) {
-            if (existing.get().isDeleted()) {
-                // Outbox retries can deliver a DELETE before its ADD; the training no longer exists then
-                log.warn("Training {} was already deleted, ignoring late ADD", trainingId);
-            } else {
-                log.warn("ADD for training {} already recorded, skipping duplicate delivery", trainingId);
+
+        if (trainingId == null) {
+            return add ? addDuration(summary, year, month, duration, "no training ID")
+                    : subtractLegacy(summary, year, month, duration);
+        }
+
+        Optional<TrainingAction> recorded = summary.trainingAction(trainingId);
+        if (add) {
+            if (recorded.isPresent()) {
+                log.warn("[OPERATION] training {} already recorded as {}, ignoring {}", trainingId, recorded.get(),
+                        recorded.get() == TrainingAction.ADD ? "duplicate ADD" : "late ADD of a deleted training");
+                return false;
             }
-            return;
+            summary.recordTraining(trainingId, TrainingAction.ADD);
+            return addDuration(summary, year, month, duration, "training " + trainingId);
         }
-        trainerWorkloadRepository.saveAndFlush(newRow(request, false));
-        log.info("Added training workload for trainer: {} on date: {} with duration: {} (training {})",
-                request.trainerUsername(), request.trainingDate(), request.trainingDuration(), trainingId);
-    }
 
-    private void delete(TrainerWorkloadRequestDto request) {
-        Long trainingId = request.trainingId();
-        Optional<TrainerWorkload> existing = trainerWorkloadRepository.findByTrainingId(trainingId);
-        if (existing.isEmpty()) {
-            // Keeps the training's place: a late ADD for it is then ignored
-            trainerWorkloadRepository.saveAndFlush(newRow(request, true));
-            log.warn("No ADD recorded for training {} (trainer {}), stored it as deleted",
-                    trainingId, request.trainerUsername());
-            return;
+        if (recorded.isEmpty()) {
+            // The DELETE overtook its ADD (outbox retries, parallel consumers): remember it so the ADD is ignored
+            summary.recordTraining(trainingId, TrainingAction.DELETE);
+            log.warn("[OPERATION] no ADD recorded for training {} (trainer {}), stored the DELETE only", trainingId,
+                    summary.getTrainerUsername());
+            return true;
         }
-        TrainerWorkload row = existing.get();
-        if (row.isDeleted()) {
-            log.warn("DELETE for training {} already recorded, skipping duplicate delivery", trainingId);
-            return;
+        if (recorded.get() == TrainingAction.DELETE) {
+            log.warn("[OPERATION] training {} already deleted, ignoring duplicate DELETE", trainingId);
+            return false;
         }
-        markDeleted(row, request);
-        log.info("Deleted training workload for trainer: {} on date: {} (training {})",
-                request.trainerUsername(), request.trainingDate(), trainingId);
+        summary.recordTraining(trainingId, TrainingAction.DELETE);
+        int before = summary.durationOf(year, month);
+        if (before < duration) {
+            log.warn("[OPERATION] {}/{} holds {}min, less than the {}min of training {}; clamping at 0", year,
+                    month, before, duration, trainingId);
+        }
+        int after = summary.subtractDuration(year, month, duration);
+        log.info("[OPERATION] {}/{} trainings summary duration {} -> {}min (training {} deleted)", year, month,
+                before, after, trainingId);
+        return true;
     }
 
-    /** Legacy callers without a training ID: no de-duplication. */
-    private void addLegacy(TrainerWorkloadRequestDto request) {
-        trainerWorkloadRepository.save(newRow(request, false));
-        log.info("Added training workload for trainer: {} on date: {} with duration: {} (no training ID)",
-                request.trainerUsername(), request.trainingDate(), request.trainingDuration());
+    private boolean addDuration(TrainerTrainingSummary summary, int year, int month, int duration, String source) {
+        int before = summary.durationOf(year, month);
+        int after = summary.addDuration(year, month, duration);
+        log.info("[OPERATION] {}/{} trainings summary duration {} -> {}min ({})", year, month, before, after, source);
+        return true;
     }
 
-    /** Legacy callers without a training ID: remove one matching training (without ID) of that trainer and day. */
-    private void deleteLegacy(TrainerWorkloadRequestDto request) {
-        trainerWorkloadRepository
-                .findOldestLegacyMatch(request.trainerUsername(), request.trainingDate(), request.trainingDuration())
-                .ifPresentOrElse(row -> markDeleted(row, request),
-                        () -> log.warn("No matching ADD for trainer {} on {} ({} min), nothing to subtract",
-                                request.trainerUsername(), request.trainingDate(), request.trainingDuration()));
-    }
-
-    /** The row stops counting; the trainer's name and status are taken from this (latest) notification. */
-    private void markDeleted(TrainerWorkload row, TrainerWorkloadRequestDto request) {
-        row.setDeleted(true);
-        row.setTrainerFirstName(request.trainerFirstName());
-        row.setTrainerLastName(request.trainerLastName());
-        row.setIsActive(request.isActive());
-        trainerWorkloadRepository.saveAndFlush(row);
-    }
-
-    private TrainerWorkload newRow(TrainerWorkloadRequestDto request, boolean deleted) {
-        return TrainerWorkload.builder()
-                .trainingId(request.trainingId())
-                .trainerUsername(request.trainerUsername())
-                .trainerFirstName(request.trainerFirstName())
-                .trainerLastName(request.trainerLastName())
-                .isActive(request.isActive())
-                .trainingDate(request.trainingDate())
-                .trainingDuration(request.trainingDuration())
-                .deleted(deleted)
-                .build();
+    /** Legacy DELETE without a training ID: subtract only if the month holds at least that much. */
+    private boolean subtractLegacy(TrainerTrainingSummary summary, int year, int month, int duration) {
+        int before = summary.durationOf(year, month);
+        if (before < duration) {
+            log.warn("[OPERATION] {}/{} holds {}min, less than the {}min to delete (no training ID), nothing to "
+                    + "subtract", year, month, before, duration);
+            return false;
+        }
+        int after = summary.subtractDuration(year, month, duration);
+        log.info("[OPERATION] {}/{} trainings summary duration {} -> {}min (no training ID, deleted)", year, month,
+                before, after);
+        return true;
     }
 
     @Override
-    @Transactional(readOnly = true)
     public TrainerMonthlySummaryResponseDto getTrainerMonthlySummary(String username) {
-        log.info("Retrieving monthly summary for trainer: {}", username);
-
-        // Single query to fetch all monthly summaries (N+1 fix)
-        List<YearMonthSummaryProjection> allSummaries = trainerWorkloadRepository
-                .findAllMonthlySummariesByUsername(username);
-
-        // Group by year
-        Map<Integer, List<MonthlySummaryDto>> summariesByYear = allSummaries.stream()
-                .collect(Collectors.groupingBy(
-                        YearMonthSummaryProjection::getYear,
-                        Collectors.mapping(
-                                p -> new MonthlySummaryDto(p.getMonth(), p.getTrainingSummaryDuration()),
-                                Collectors.toList()
-                        )
-                ));
-
-        // Build yearly summaries sorted by year
-        List<YearlySummaryDto> yearlySummaries = summariesByYear.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .map(entry -> new YearlySummaryDto(entry.getKey(), entry.getValue()))
-                .collect(Collectors.toList());
-
-        return buildResponse(username, yearlySummaries);
+        log.info("[OPERATION] read summary trainer={}", username);
+        return repository.findByTrainerUsername(username)
+                .map(summary -> toResponse(summary, toYearlyDtos(summary.getYears())))
+                .orElseGet(() -> unknownTrainer(username, List.of()));
     }
 
     @Override
-    @Transactional(readOnly = true)
     public TrainerMonthlySummaryResponseDto getTrainerMonthlySummaryForYear(String username, Integer year) {
-        log.info("Retrieving monthly summary for trainer: {} for year: {}", username, year);
-
-        List<MonthlySummaryProjection> monthlyProjections =
-                trainerWorkloadRepository.findMonthlySummaryByUsernameAndYear(username, year);
-
-        List<MonthlySummaryDto> monthlySummaries = monthlyProjections.stream()
-                .map(p -> new MonthlySummaryDto(p.getMonth(), p.getTrainingSummaryDuration()))
-                .collect(Collectors.toList());
-
-        List<YearlySummaryDto> yearlySummaries = List.of(new YearlySummaryDto(year, monthlySummaries));
-
-        return buildResponse(username, yearlySummaries);
+        log.info("[OPERATION] read summary trainer={} year={}", username, year);
+        Optional<TrainerTrainingSummary> found = repository.findByTrainerUsername(username);
+        List<MonthlySummaryDto> months = found.stream()
+                .flatMap(summary -> summary.getYears().stream())
+                .filter(y -> year.equals(y.getYear()))
+                .findFirst()
+                .map(y -> toMonthlyDtos(y.getMonths()))
+                .orElse(List.of());
+        List<YearlySummaryDto> yearly = List.of(new YearlySummaryDto(year, months));
+        return found.map(summary -> toResponse(summary, yearly)).orElseGet(() -> unknownTrainer(username, yearly));
     }
 
     @Override
-    @Transactional(readOnly = true)
     public TrainerMonthlySummaryResponseDto getTrainerYearlySummary(String username) {
-        log.info("Retrieving yearly summary for trainer: {}", username);
-
-        // Reuse the monthly summary logic which already groups by year
         return getTrainerMonthlySummary(username);
     }
 
-    private TrainerMonthlySummaryResponseDto buildResponse(String username, List<YearlySummaryDto> yearlySummaries) {
-        // Latest trainer info: the most recently changed row (single query)
-        Optional<TrainerWorkload> latestOpt = trainerWorkloadRepository.findLatestByTrainerUsername(username);
-        String firstName = "";
-        String lastName = "";
-        Boolean isActive = false;
+    private static List<YearlySummaryDto> toYearlyDtos(List<YearSummary> years) {
+        return years.stream()
+                .sorted(Comparator.comparingInt(YearSummary::getYear))
+                .map(y -> new YearlySummaryDto(y.getYear(), toMonthlyDtos(y.getMonths())))
+                .toList();
+    }
 
-        if (latestOpt.isPresent()) {
-            TrainerWorkload latest = latestOpt.get();
-            firstName = latest.getTrainerFirstName();
-            lastName = latest.getTrainerLastName();
-            isActive = latest.getIsActive();
-        }
+    private static List<MonthlySummaryDto> toMonthlyDtos(List<MonthSummary> months) {
+        return months.stream()
+                .sorted(Comparator.comparingInt(MonthSummary::getMonth))
+                .map(m -> new MonthlySummaryDto(m.getMonth(), m.getTrainingsSummaryDuration()))
+                .toList();
+    }
 
-        return new TrainerMonthlySummaryResponseDto(username, firstName, lastName, isActive, yearlySummaries);
+    private static TrainerMonthlySummaryResponseDto toResponse(TrainerTrainingSummary summary,
+                                                               List<YearlySummaryDto> yearly) {
+        return new TrainerMonthlySummaryResponseDto(summary.getTrainerUsername(), summary.getTrainerFirstName(),
+                summary.getTrainerLastName(), summary.getTrainerStatus(), yearly);
+    }
+
+    /** Unknown trainer: 200 with empty names, inactive, no durations (the contract the main app relies on). */
+    private static TrainerMonthlySummaryResponseDto unknownTrainer(String username, List<YearlySummaryDto> yearly) {
+        return new TrainerMonthlySummaryResponseDto(username, "", "", false, yearly);
     }
 }

@@ -18,6 +18,7 @@ public record TrainerWorkloadRequestDto(
         // ID of the training in the main app. Optional: when present, ADD/DELETE are matched by it and
         // repeated deliveries are idempotent; when absent, a DELETE matches by trainer, date and duration.
         @JsonProperty("trainingId")
+        @Positive(message = "Training ID must be positive")
         Long trainingId,
 
         @JsonProperty("trainerUsername")

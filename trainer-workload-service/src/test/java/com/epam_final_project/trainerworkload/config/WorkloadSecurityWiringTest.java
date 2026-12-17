@@ -1,6 +1,7 @@
 package com.epam_final_project.trainerworkload.config;
 
 import com.epam_final_project.common.security.JwtAuthenticationFilter;
+import com.epam_final_project.trainerworkload.support.WithMongoContainer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "app.jwt.secret=test-secret-key-for-testing-purposes-only-32-chars-min",
         "app.jwt.service-password=unused"
 })
+@WithMongoContainer
 class WorkloadSecurityWiringTest {
 
     @Autowired

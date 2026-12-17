@@ -1,6 +1,5 @@
 package com.epam_final_project.trainerworkload.exception;
 
-import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,17 +45,6 @@ class GlobalExceptionHandlerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(new TestController())
                 .setControllerAdvice(handler)
                 .build();
-    }
-
-    @Test
-    void handleEntityNotFound_shouldReturn404() throws Exception {
-        mockMvc.perform(get("/test/entity-not-found"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.status").value(404))
-                .andExpect(jsonPath("$.error").value("Not Found"))
-                .andExpect(jsonPath("$.message").value("Entity not found"))
-                .andExpect(jsonPath("$.path").value("/test/entity-not-found"))
-                .andExpect(jsonPath("$.timestamp").exists());
     }
 
     @Test
@@ -168,8 +156,8 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void errorResponse_shouldHaveAllFields() throws Exception {
-        mockMvc.perform(get("/test/entity-not-found"))
-                .andExpect(status().isNotFound())
+        mockMvc.perform(get("/test/illegal-argument"))
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.timestamp").exists())
                 .andExpect(jsonPath("$.status").exists())
                 .andExpect(jsonPath("$.error").exists())
@@ -181,11 +169,6 @@ class GlobalExceptionHandlerTest {
     // Test controller with endpoints that throw exceptions
     @RestController
     static class TestController {
-
-        @GetMapping("/test/entity-not-found")
-        void entityNotFound() {
-            throw new EntityNotFoundException("Entity not found");
-        }
 
         @GetMapping("/test/illegal-argument")
         void illegalArgument() {

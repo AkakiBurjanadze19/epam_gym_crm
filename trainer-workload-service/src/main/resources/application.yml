@@ -4,22 +4,15 @@ server:
 spring:
   application:
     name: trainer-workload-service
-  datasource:
-    url: jdbc:h2:mem:trainerworkload;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password:
-    driver-class-name: org.h2.Driver
-  jpa:
-    hibernate:
-      ddl-auto: create-drop
-    show-sql: true
-    properties:
-      hibernate:
-        format_sql: true
-        dialect: org.hibernate.dialect.H2Dialect
-  sql:
-    init:
-      mode: always
+  # MongoDB: one trainer training summary document per trainer (collection trainer_training_summaries).
+  # Plain local run: a MongoDB on this machine (e.g. the Compose one, published on 127.0.0.1:27017, then with
+  # credentials: mongodb://user:pass@localhost:27017/trainer_workload?authSource=admin).
+  data:
+    mongodb:
+      uri: ${MONGODB_URI:mongodb://localhost:27017/trainer_workload}
+      # Off on purpose: MongoSchemaInitializer creates the collection with its $jsonSchema validator first and
+      # then the indexes (auto creation would create the collection implicitly, without the validator)
+      auto-index-creation: false
   # Spring Boot's ObjectMapper (no custom bean). Both values are Boot's defaults, stated on purpose: inbound
   # notifications are read tolerantly (fields added by a newer main app are ignored) and error timestamps are
   # ISO-8601 strings.
@@ -42,12 +35,6 @@ spring:
       # Consumers per instance (competing consumers on one queue; the container adds threads under load)
       min-concurrency: 1
       max-concurrency: 3
-  # H2 web console: only for a plain local run (no profile, http://localhost:8083/h2-console, local
-  # connections only). Disabled under the 'docker' profile (see the end of this file).
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
 
 eureka:
   client:
@@ -61,6 +48,10 @@ eureka:
     instance-id: ${spring.application.name}:${spring.application.instance_id:${random.value}}
 
 app:
+  workload:
+    # Read-modify-write attempts per notification when other consumers update the same trainer document at the
+    # same time; after that the message is rolled back and redelivered by ActiveMQ
+    max-update-attempts: 10
   jms:
     queues:
       workload: trainer.workload.queue
@@ -108,12 +99,15 @@ logging:
     level: "%5p [${spring.application.name:},%X{transactionId:-}]"
 
 ---
-# Docker Compose (SPRING_PROFILES_ACTIVE=docker): the Compose broker (credentials required, no defaults),
-# more consumers, and no H2 web console in the container
+# Docker Compose (SPRING_PROFILES_ACTIVE=docker): the Compose broker and MongoDB (credentials required, no
+# defaults) and more consumers
 spring:
   config:
     activate:
       on-profile: docker
+  data:
+    mongodb:
+      uri: ${MONGODB_URI}
   activemq:
     broker-url: ${ACTIVEMQ_BROKER_URL:tcp://activemq:61616}
     user: ${ACTIVEMQ_USERNAME}
@@ -122,6 +116,3 @@ spring:
     listener:
       min-concurrency: 3
       max-concurrency: 10
-  h2:
-    console:
-      enabled: false
