@@ -458,3 +458,53 @@ docker compose down -v     # also delete the volumes (PostgreSQL, ActiveMQ, Mong
 | Need the workload service's raw data | Use `mongosh` (section 7) or a MongoDB GUI on `127.0.0.1:27017` with the `MONGO_*` credentials (`authSource=admin`). |
 | Port already in use | `lsof -ti:8085 \| xargs kill -9` (likewise 8083, 8761, 8161, 61616, 27017) |
 | A service stays `starting` / `unhealthy` | `docker compose logs <service> --tail=100` |
+
+## 11. Automated Tests
+
+Tests need a local JDK 21, Maven and a running Docker (Testcontainers starts MongoDB, PostgreSQL and
+ActiveMQ containers). Everything is written in JUnit 5; the BDD tests use Cucumber 7 (Gherkin
+`.feature` files, reports in `<module>/target/cucumber-reports/*.html`).
+
+| Level | Where | What runs | Maven phase |
+|---|---|---|---|
+| Unit and Spring slice tests | every module, `src/test/java` | mocks, H2, embedded broker, MongoDB container | `test` (Surefire) |
+| Component tests (Cucumber) | `gym-crm-main` and `trainer-workload-service`, `src/test/resources/features/component` | one service with its real Spring context and security chain; its neighbours are replaced (main app: embedded broker + a stub workload HTTP server found through simple discovery; workload service: embedded broker + MongoDB container) | `test` (Surefire, `CucumberComponentTest`) |
+| Integration tests (Cucumber) | `gym-crm-integration-tests`, `src/test/resources/features/integration` | the real executable jars of Eureka, the workload service and the main app as separate JVMs, wired like Compose, on PostgreSQL, MongoDB and an authenticated ActiveMQ from Testcontainers | `integration-test` / `verify` (Failsafe, `MicroservicesIT`) |
+
+```bash
+# Everything: unit, component and integration tests
+mvn clean verify
+
+# Component tests of one service
+mvn test -pl gym-crm-main -am -Dtest=CucumberComponentTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn test -pl trainer-workload-service -am -Dtest=CucumberComponentTest -Dsurefire.failIfNoSpecifiedTests=false
+
+# Integration tests only (packages the three services first, skips their unit tests)
+mvn verify -pl gym-crm-integration-tests -am -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+What the scenarios cover:
+
+- **Workload service (component)**: notifications from the queue build the trainer's MongoDB document
+  (months and years apart, delete subtracts and drops empty months, names and status follow the latest
+  notification); redelivered ADD/DELETE applied once and a DELETE overtaking its ADD cancels it; invalid
+  messages (malformed JSON, unknown action, validation failures, another producer's `_type`) go to the
+  dead letter queue with their reason and don't block valid ones; the summary API per year / yearly /
+  unknown trainer / bad year; 401 for every kind of wrong token; no updates over HTTP.
+- **Main app (component)**: registration, login, duplicate trainee (409), invalid registration, wrong
+  password, lockout (429 + `Retry-After`); training create/delete publishes ADD/DELETE messages with the
+  trainer's data and the request's transaction ID, trainee deletion publishes one DELETE per training;
+  unassigned trainer, invalid duration/date/name, another trainee and no token are rejected without a
+  message; the workload summary is proxied with a service token and the transaction ID, the year filter
+  is passed on, and a failing or unreachable workload service gives 503, while other trainers, trainees
+  and a bad year are refused before any call.
+- **Microservices (integration)**: all three services healthy and both registered in Eureka (registry 401
+  without or with wrong credentials); trainings created and deleted in the main app reach the summary
+  and the trainer's MongoDB document, trainee deletion clears them, the year filter works, rejected
+  trainings never reach the workload; one transaction ID appears in the logs of both services; the
+  workload API refuses a user's token; trainings created while the workload service is stopped are
+  applied after it restarts (the summary is 503 meanwhile); a malformed message published straight to
+  the broker is dead-lettered (`MALFORMED_JSON`) without blocking valid ones.
+
+The integration tests write each service's output to `gym-crm-integration-tests/target/service-logs/<service>.log`;
+a failed scenario also gets the last lines of both service logs attached in the Cucumber report.
