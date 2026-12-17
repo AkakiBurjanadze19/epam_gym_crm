@@ -1,7 +1,8 @@
 # Gym CRM - Docker Deployment Guide
 
 Runs the whole Gym CRM microservices system with Docker Compose: the main REST API, the trainer
-workload service, Eureka service discovery, the ActiveMQ message broker and PostgreSQL. Maven runs inside the image builds,
+workload service, Eureka service discovery, the ActiveMQ message broker, PostgreSQL (main app) and
+MongoDB (workload service). Maven runs inside the image builds,
 so you don't need a local JDK.
 
 ## Services
@@ -10,18 +11,20 @@ so you don't need a local JDK.
 |---|---|---|---|---|---|
 | `postgres` | `gym-crm-postgres` | not published (5432 on the compose network only) | `postgres:16-alpine` | - | Docker volume `postgres_data` |
 | `activemq` | `gym-crm-activemq` | 61616 (OpenWire) and 8161 (web console), `127.0.0.1` only | `apache/activemq-classic:6.1.3` | - | Docker volume `activemq_data` (KahaDB, persistent messages) |
+| `mongo` | `gym-crm-mongo` | 27017 (`127.0.0.1` only) | `mongo:8.0` | - | Docker volume `mongo_data` (database `trainer_workload`) |
 | `eureka-server` | `gym-crm-eureka` | 8761 (`127.0.0.1` only) | `gym-crm-eureka-server/Dockerfile` (context: module dir) | `docker` | - |
-| `trainer-workload-service` | `gym-crm-workload` | 8083 (`127.0.0.1` only) | `trainer-workload-service/Dockerfile` (context: repo root) | `docker` | **H2 in-memory** (lost when the container restarts) |
+| `trainer-workload-service` | `gym-crm-workload` | 8083 (`127.0.0.1` only) | `trainer-workload-service/Dockerfile` (context: repo root) | `docker` | MongoDB (`mongo` service) |
 | `app` | `gym-crm-app` | 8085 | `gym-crm-main/Dockerfile` (context: repo root) | `dev` | PostgreSQL |
+| `mongo-express` (optional, Compose profile `tools`) | `gym-crm-mongo-express` | 8081 (`127.0.0.1` only) | `mongo-express:1.0.2` | - | - (read-only web GUI for `mongo`) |
 
 The app and workload images are built from the repository root because both depend on the
 shared `gym-crm-common-security` module (JWT service, auth filter, base security config).
 
 Startup order is enforced with health checks:
-`postgres` + `eureka-server` + `activemq` → `trainer-workload-service` → `app`.
+`postgres` + `eureka-server` + `activemq` + `mongo` → `trainer-workload-service` → `app`.
 A cold start takes about 1-2 minutes.
 
-Eureka (8761), the workload service (8083) and ActiveMQ (61616, 8161) are internal. They are published on the host's
+Eureka (8761), the workload service (8083), ActiveMQ (61616, 8161) and MongoDB (27017) are internal. They are published on the host's
 loopback interface only (`127.0.0.1`), for health checks and debugging; other machines on the
 network can't reach them. Only the app (8085) listens on all interfaces.
 
@@ -37,22 +40,26 @@ EUREKA_USERNAME=eureka
 EUREKA_PASSWORD=<random string, URL-safe>
 ACTIVEMQ_USERNAME=gymcrm
 ACTIVEMQ_PASSWORD=<random string, letters and digits only>
+MONGO_USERNAME=gymcrm
+MONGO_PASSWORD=<random string, URL-safe>
 ```
 
 Generate values with, for example, `openssl rand -base64 48`. For `EUREKA_PASSWORD` strip the
 characters that aren't URL-safe, since it ends up in the clients' Eureka URL:
 `openssl rand -base64 24 | tr -d '/+='`. The same command works for `ACTIVEMQ_PASSWORD`: the broker
-image writes it into its config files with `sed`, so it must not contain `/`, `&` or `\`.
+image writes it into its config files with `sed`, so it must not contain `/`, `&` or `\`. And for
+`MONGO_PASSWORD`, which ends up in the workload service's `MONGODB_URI`.
 
 | Variable | Used by | Why it matters |
 |---|---|---|
 | `JWT_SECRET` | `app`, `trainer-workload-service` | The app signs service-to-service tokens with it, and the workload service verifies them. **Both containers must get the same value**, otherwise every workload summary read is rejected (`503` on `GET /api/trainers/{username}/workload`). Notifications go through ActiveMQ and don't use it. |
 | `EUREKA_USERNAME`, `EUREKA_PASSWORD` | `eureka-server`, `app`, `trainer-workload-service` | HTTP Basic credentials of the Eureka registry and dashboard. Eureka refuses to start without them; Compose builds each client's `EUREKA_URL` (`http://user:password@eureka-server:8761/eureka/`) from them. |
-| `ACTIVEMQ_USERNAME`, `ACTIVEMQ_PASSWORD` | `activemq`, `app`, `trainer-workload-service` | The broker only accepts connections with these credentials (its `simpleAuthenticationPlugin` is switched on), and they are also the web console login. Without them anyone who can reach port 61616 could publish fake workload messages. |
+| `ACTIVEMQ_USERNAME`, `ACTIVEMQ_PASSWORD` | `activemq`, `app`, `trainer-workload-service` | The broker only accepts connections with these credentials (its `simpleAuthenticationPlugin` is switched on), The web console and Jolokia log in as `admin` with `ACTIVEMQ_PASSWORD` (the image grants the console's `admins` role only to a user named `admin`). Without them anyone who can reach port 61616 could publish fake workload messages. |
+| `MONGO_USERNAME`, `MONGO_PASSWORD` | `mongo`, `trainer-workload-service` | Root user of MongoDB, created on the **first** start of the `mongo_data` volume (changing them later has no effect until the volume is removed). Compose builds the workload service's `MONGODB_URI` (`mongodb://user:password@mongo:27017/trainer_workload?authSource=admin`) from them. |
 | `APP_JWT_SERVICE_PASSWORD` | `trainer-workload-service` | Mapped to `app.jwt.service-password`. It currently authenticates nothing: service calls are accepted on the JWT signature (shared `JWT_SECRET`) alone, and the service starts without it. Set it anyway, since `docker-compose.yml` passes it through. |
 
-`JWT_SECRET`, `EUREKA_USERNAME`, `EUREKA_PASSWORD`, `ACTIVEMQ_USERNAME` and `ACTIVEMQ_PASSWORD` are
-required: if one is missing, every
+`JWT_SECRET`, `EUREKA_USERNAME`, `EUREKA_PASSWORD`, `ACTIVEMQ_USERNAME`, `ACTIVEMQ_PASSWORD`,
+`MONGO_USERNAME` and `MONGO_PASSWORD` are required: if one is missing, every
 `docker compose` command stops with `required variable ... is missing a value`.
 
 ## 2. Build and Start
@@ -68,6 +75,7 @@ Expected once everything is up:
 gym-crm-activemq   Up ... (healthy)   127.0.0.1:8161->8161/tcp, 127.0.0.1:61616->61616/tcp
 gym-crm-app        Up ... (healthy)   0.0.0.0:8085->8085/tcp
 gym-crm-eureka     Up ... (healthy)   127.0.0.1:8761->8761/tcp
+gym-crm-mongo      Up ... (healthy)   127.0.0.1:27017->27017/tcp
 gym-crm-postgres   Up ... (healthy)   5432/tcp
 gym-crm-workload   Up ... (healthy)   127.0.0.1:8083->8083/tcp
 ```
@@ -90,14 +98,15 @@ gym-crm-workload   Up ... (healthy)   127.0.0.1:8083->8083/tcp
 | Eureka dashboard | http://localhost:8761/ (host loopback only) | HTTP Basic (`EUREKA_USERNAME` / `EUREKA_PASSWORD`); the browser prompts for them |
 | Eureka registry API | http://localhost:8761/eureka/apps (host loopback only) | HTTP Basic; registering, de-registering and reading the registry without credentials gets `401` |
 | Eureka health | http://localhost:8761/actuator/health | public (used by the Compose health check); status only |
-| ActiveMQ web console | http://localhost:8161/admin/queues.jsp (host loopback only) | HTTP Basic (`ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD`). Queues `trainer.workload.queue` and `trainer.workload.dlq` |
+| ActiveMQ web console | http://localhost:8161/admin/queues.jsp (host loopback only) | HTTP Basic: user `admin`, password `ACTIVEMQ_PASSWORD`. Queues `trainer.workload.queue` and `trainer.workload.dlq` |
 | ActiveMQ broker | `tcp://localhost:61616` (host loopback only) | `ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD` |
+| MongoDB (workload data) | `mongodb://localhost:27017/trainer_workload?authSource=admin` (host loopback only) | `MONGO_USERNAME` / `MONGO_PASSWORD` |
 
 No other actuator endpoint exists in any service or profile: `env`, `beans`, `configprops`,
 `mappings`, `conditions`, `loggers`, `heapdump`, `threaddump` and `circuitbreakers` return `404`,
 also with a valid JWT (any self-registered user has one). Circuit-breaker state is in the
-`resilience4j.circuitbreaker.state` metric. The workload service exposes no `/actuator/metrics`,
-and its H2 console is off in the container. Its security chain denies every path that is not its API
+`resilience4j.circuitbreaker.state` metric. The workload service exposes no `/actuator/metrics`.
+Its security chain denies every path that is not its API
 or public (health, info, prometheus, Swagger UI, `/v3/api-docs`): `401` without a service token, `403`
 with one.
 
@@ -127,10 +136,12 @@ whatever the body or path:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/trainer-workload` | ADD/DELETE notification from the app |
 | GET | `/api/trainer-workload/summary/{username}` | All years, grouped by year and month |
 | GET | `/api/trainer-workload/summary/{username}/yearly` | Same data as above (grouped by year) |
 | GET | `/api/trainer-workload/summary/{username}/{year}` | One year (4-digit `year`) |
+
+There is no endpoint that changes workload data (`POST /api/trainer-workload` is `404` with a service
+token): ADD/DELETE notifications arrive over ActiveMQ (section 6).
 
 ## 5. Error Responses
 
@@ -204,11 +215,11 @@ A message is a `TextMessage` with JSON body and three properties:
 | `transactionId` | The `X-Transaction-ID` of the request that caused it: the workload service logs with the same id |
 | `outboxEventId` | The `workload_outbox_events` row it came from |
 
-Each message carries the training's ID. The workload service keeps one row per training ID: an `ADD`
-creates it, a `DELETE` marks it deleted (or stores it as deleted when the `DELETE` arrives first, so the
-late `ADD` is ignored), and repeated deliveries change nothing. It therefore counts every training
-separately (several per trainer and day) and subtracts exactly the deleted one. Order and duplicates
-don't matter, which is what lets several consumers process the queue in parallel.
+Each message carries the training's ID. The workload service adds an `ADD`'s duration to the trainer's
+month and subtracts a `DELETE`'s, and remembers the last action per training ID in the trainer's
+document (section 7): a repeated delivery changes nothing, and a `DELETE` that arrives before its `ADD`
+is stored so the late `ADD` is ignored. Order and duplicates don't matter, which is what lets several
+consumers process the queue in parallel.
 
 ### Producer side: transactional outbox
 
@@ -263,10 +274,9 @@ The queue is point-to-point: every message goes to exactly one consumer. Each wo
 instance runs 3 to 10 consumer threads under the `docker` profile (`spring.jms.listener.min-concurrency`
 / `max-concurrency`; 1 to 3 in a plain local run), and the broker pushes at most 10 messages ahead to
 each consumer (`app.jms.queue-prefetch`) so that a backlog is shared instead of taken by the first one.
-Further instances would simply join as competing consumers. However, the workload service keeps its data
-in **in-memory H2 per instance**, so several instances would each hold part of the workload. Running
-more than one needs a shared database first (and removing `container_name` so that
-`docker compose up --scale` works).
+Further instances would simply join as competing consumers: they share the MongoDB database, and
+concurrent updates of one trainer's document are safe (version check + retry, section 7). Only
+`container_name` has to be removed so that `docker compose up --scale` works.
 
 ```bash
 # Outbox state
@@ -278,23 +288,110 @@ docker compose exec postgres psql -U gymcrm_user -d gymcrm -c \
   "UPDATE workload_outbox_events SET status = 'PENDING', retry_count = 0, next_attempt_at = NULL WHERE status = 'FAILED';"
 ```
 
-## 7. Data and Persistence
+## 7. Workload Data in MongoDB
+
+The workload service keeps **one document per trainer** in the collection `trainer_training_summaries`
+of the database `trainer_workload`:
+
+```json
+{
+  "trainerUsername": "John.Smith",
+  "trainerFirstName": "John",
+  "trainerLastName": "Smith",
+  "trainerStatus": true,
+  "years": [
+    { "year": 2026, "months": [ { "month": 11, "trainingsSummaryDuration": 90 },
+                                { "month": 12, "trainingsSummaryDuration": 60 } ] }
+  ],
+  "trainings": { "41": "ADD", "42": "ADD", "43": "DELETE" },
+  "version": 3
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `trainerUsername` | string, required, **unique index** | Trainer username: the document is searched and updated by it |
+| `trainerFirstName`, `trainerLastName` | string, required | Name as of the latest notification; **compound index** `idx_trainer_first_last_name` for searches by first + last name |
+| `trainerStatus` | boolean, required | Trainer active or not, as of the latest notification |
+| `years[].year` / `years[].months[].month` | int (1-9999 / 1-12) | Years list → months list, sorted; a month whose sum drops to 0 is removed, so is a year without months |
+| `years[].months[].trainingsSummaryDuration` | number (int), > 0 | Sum of the training durations of that month, in minutes |
+| `trainings` | object: training ID → `ADD` / `DELETE` | Last action applied per training: makes redelivered and reordered messages harmless |
+| `version` | number ≥ 0 | Incremented by every update (optimistic concurrency) |
+
+How an event is applied: find the trainer's document by username; if there is none, create it with the
+year and month of the training date and the training duration; otherwise find that year/month (creating
+it if needed) and add the duration (`DELETE`: subtract it); then save. The save only succeeds if nobody
+changed the document since it was read (`version`; a new document relies on the unique username index).
+Otherwise the event is applied again to a fresh read, up to `app.workload.max-update-attempts` (10)
+times, after which the message is rolled back and redelivered. Several consumers can therefore update
+the same trainer at once without losing minutes.
+
+**Schema and validation.** At startup the workload service creates the collection with a
+`$jsonSchema` validator (`trainer-workload-service/src/main/resources/mongo/trainer-training-summary.schema.json`:
+required fields, `trainerStatus` boolean, durations numbers > 0, months 1-12, actions `ADD`/`DELETE`;
+strict, invalid writes fail) and the two indexes; an existing collection gets the validator applied.
+The same rules are checked with Bean Validation before every write, and incoming messages are
+validated before that (invalid ones go to the DLQ, section 6).
+
+```bash
+# Look at the documents, the indexes and the validator
+docker compose exec mongo mongosh -u "$MONGO_USERNAME" -p "$MONGO_PASSWORD" --authenticationDatabase admin trainer_workload \
+  --eval 'db.trainer_training_summaries.find().forEach(printjson); printjson(db.trainer_training_summaries.getIndexes()); printjson(db.getCollectionInfos({name: "trainer_training_summaries"})[0].options)'
+
+# Search by first and last name (uses idx_trainer_first_last_name)
+docker compose exec mongo mongosh -u "$MONGO_USERNAME" -p "$MONGO_PASSWORD" --authenticationDatabase admin trainer_workload \
+  --eval 'db.trainer_training_summaries.find({trainerFirstName: "John", trainerLastName: "Smith"}).explain().queryPlanner.winningPlan'
+```
+
+(Load `.env` into the shell first, e.g. `set -a; . ./.env; set +a`.)
+
+**In a GUI.** Compose has an optional, read-only [mongo-express](https://github.com/mongo-express/mongo-express)
+service that is not started by default:
+
+```bash
+docker compose --profile tools up -d mongo-express
+```
+
+Open http://localhost:8081 (log in with `MONGO_USERNAME` / `MONGO_PASSWORD`), then `trainer_workload` →
+`trainer_training_summaries`: one document per trainer; the collection page also lists the indexes.
+Read-only on purpose: an edit there would bypass the service's `version` check. Stop it with
+`docker compose --profile tools stop mongo-express`. MongoDB Compass works too:
+`mongodb://<MONGO_USERNAME>:<MONGO_PASSWORD>@localhost:27017/trainer_workload?authSource=admin`.
+
+**With Postman.** `postman/Gym-CRM-NoSQL.postman_collection.json` and
+`postman/Gym-CRM-NoSQL.postman_environment.json` exercise the whole flow with test assertions: users,
+trainings, summary, delete, duplicate / out-of-order / invalid messages sent straight to ActiveMQ
+(Jolokia), and a persistence check across a restart. Import both, select the environment and set
+`amqJmsUser` / `amqPassword` (= `ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD`). Each folder's description
+says what to look for in the GUI.
+
+**Logging.** Every workload log line carries the main app's transaction ID (`[trainer-workload-service,<id>]`).
+Each message is one transaction: `[TRANSACTION START] message=... delivery=n transactionId=...` and
+`[TRANSACTION END] ... outcome=PROCESSED|DEAD_LETTERED|FAILED duration=...ms`, with the operation lines
+in between (`[OPERATION] process ADD ...`, `[OPERATION] 2026/12 trainings summary duration 0 -> 60min ...`,
+`[OPERATION] created trainer document ...` / `saved trainer document ... version=n`, and at `DEBUG` each
+MongoDB call with its duration). REST calls to the workload service log the same way and continue the
+caller's `X-Transaction-ID`. A missing or unsafe ID (more than 64 characters, or characters other than
+letters, digits and `. _ : -`) is replaced by a new UUID.
+
+## 8. Data and Persistence
 
 - **PostgreSQL** data lives in the `postgres_data` volume and survives `docker compose down`.
   `docker compose down -v` deletes it.
 - **ActiveMQ** keeps persistent messages (queued notifications and the DLQ) in the `activemq_data`
   volume, so they survive a broker restart. `docker compose down -v` deletes them too.
-- **Workload service data is in-memory (H2).** Restarting or recreating `gym-crm-workload`
-  clears all workload summaries, and past trainings are not replayed from the main app (messages
-  already consumed are gone; only those still queued are processed after the restart). Rebuilding
-  the app with `docker compose up -d --build app` also recreates the workload container (it is a
-  dependency). Use `--no-deps` to keep it running:
+- **MongoDB** (workload summaries) lives in the `mongo_data` volume: summaries survive restarts and
+  rebuilds of the workload container. `docker compose down -v` deletes them (past trainings are not
+  replayed from the main app). The volume also keeps the root user created from the first
+  `MONGO_USERNAME` / `MONGO_PASSWORD`.
+- Rebuilding the app with `docker compose up -d --build app` also recreates its dependencies'
+  containers if their images changed. Use `--no-deps` to rebuild only the app:
 
   ```bash
   docker compose build app && docker compose up -d --no-deps app
   ```
 
-## 8. Common Commands
+## 9. Common Commands
 
 Logs never contain request or response bodies, passwords or tokens: Spring MVC logging stays at
 `INFO` in every profile (at `DEBUG` it would print bodies such as `{"username":...,"password":...}`),
@@ -307,12 +404,16 @@ docker compose logs -f                           # all services
 docker compose logs -f app                       # one service
 docker compose logs -f trainer-workload-service
 docker compose logs -f activemq
+docker compose logs -f mongo
 
 # Rebuild and restart one service
 docker compose up -d --build trainer-workload-service
 
 # PostgreSQL shell (the port is not published to the host)
 docker compose exec postgres psql -U gymcrm_user -d gymcrm
+
+# MongoDB shell (workload summaries; credentials from .env)
+docker compose exec mongo mongosh -u "$MONGO_USERNAME" -p "$MONGO_PASSWORD" --authenticationDatabase admin trainer_workload
 
 # Shell inside the app container
 docker exec gym-crm-app sh -c "ls -la /app && java -version"
@@ -323,15 +424,15 @@ docker compose start app
 
 # Stop everything
 docker compose down        # keep the database volume
-docker compose down -v     # also delete the database volume
+docker compose down -v     # also delete the volumes (PostgreSQL, ActiveMQ, MongoDB)
 ```
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| `app` stays in `Created` / `Waiting` | It waits for `postgres`, `eureka-server`, `activemq` and `trainer-workload-service` to be healthy. Check those first: `docker compose ps`, then `docker compose logs <service>`. |
-| Compose fails with `required variable JWT_SECRET (or EUREKA_USERNAME, EUREKA_PASSWORD, ACTIVEMQ_USERNAME, ACTIVEMQ_PASSWORD) is missing a value` | `.env` is missing, lacks that variable, or is not in the directory you run `docker compose` from. See section 1. |
+| `app` stays in `Created` / `Waiting` | It waits for `postgres`, `eureka-server`, `activemq` and `trainer-workload-service` (which waits for `mongo`) to be healthy. Check those first: `docker compose ps`, then `docker compose logs <service>`. |
+| Compose fails with `required variable JWT_SECRET (or EUREKA_USERNAME, EUREKA_PASSWORD, ACTIVEMQ_USERNAME, ACTIVEMQ_PASSWORD, MONGO_USERNAME, MONGO_PASSWORD) is missing a value` | `.env` is missing, lacks that variable, or is not in the directory you run `docker compose` from. See section 1. |
 | `curl http://localhost:8761/eureka/apps` or the dashboard returns `401` | Expected: the registry needs `-u "$EUREKA_USERNAME:$EUREKA_PASSWORD"` (the browser prompts for them). |
 | Eureka exits at startup with `EUREKA_USERNAME and EUREKA_PASSWORD must be set` | The variables didn't reach the container (when started outside Compose, export them first). |
 | App or workload logs `Cannot execute request on any known server` / `401` from Eureka and never registers | Wrong Eureka credentials in `EUREKA_URL`, or a password with characters that break the URL (`/`, `+`, `=`, `@`, `:`). Use a URL-safe password and recreate the three Java services (`docker compose up -d eureka-server trainer-workload-service app`). |
@@ -347,11 +448,13 @@ docker compose down -v     # also delete the database volume
 | Everybody gets `429` on login after a reverse proxy was added | All requests come from the proxy's address, so they share one per-IP counter. Configure `server.forward-headers-strategy` with the proxy's trusted addresses (see section 5). |
 | `400 Trainer X is not assigned to trainee Y` when creating a training | Assign the trainer first: `PUT /api/trainees/{username}/trainers` with a JSON array that includes the trainer (the array replaces the whole list). |
 | `400` with `details.trainingDate` or `details.trainingDuration` | The date must be between 2000-01-01 and one year after the server's date (UTC), the duration between 1 and 600 minutes. Both limits are configurable (`app.training.*`). |
-| Workload summary is empty for a trainer that has trainings | The workload container restarted (in-memory data), or the notifications are still in the outbox, in `trainer.workload.queue` (workload service down) or in the DLQ. |
+| Workload summary is empty for a trainer that has trainings | The notifications are still in the outbox, in `trainer.workload.queue` (workload service down) or in the DLQ, or the `mongo_data` volume was removed. |
+| Workload service doesn't start: `Exception authenticating MongoCredential` / `Command failed with error 18 (AuthenticationFailed)` | `MONGO_USERNAME` / `MONGO_PASSWORD` differ from the user created on the volume's first start. Restore the old values, or remove the volume (`docker compose down`, `docker volume rm <project>_mongo_data`; deletes the summaries). |
+| Workload service logs `trainer ... document changed concurrently` | Normal under load: another consumer updated the same trainer first, and the event is applied again. Only `WorkloadUpdateConflictException` after 10 attempts makes the message go back to the queue. |
 | Users with no trainer/trainee row (`docker compose exec postgres psql -U gymcrm_user -d gymcrm`) | Left over from an old seed script that truncated `trainers`/`trainings` on every app restart (fixed). These accounts can't be used. `docker compose down -v` clears them. |
 | `401` on `/actuator/metrics` | Send a JWT: `-H "Authorization: Bearer <token>"`. On the workload service (8083) it is expected: only health, info, prometheus and Swagger are public there, and the API needs a service token only the app has. |
 | `404` on `/actuator/env`, `/beans`, `/loggers`, `/circuitbreakers`, ... | Expected: only `health`, `info`, `prometheus` and `metrics` are exposed. Use the `resilience4j.circuitbreaker.state` metric for the circuit breaker, and the logs for anything else. |
 | `/actuator/health` shows no components or details | Expected (`show-details=never`): the public health check reports only `UP`/`DOWN`. Look at the logs, or at `/actuator/metrics`, for the cause of a `DOWN`. |
-| Need the workload service's raw rows (`/h2-console` is `401`) | The console is disabled under the `docker` profile. Read the data through `GET /api/trainers/{username}/workload`, or run the service locally without a profile (`http://localhost:8083/h2-console`, `jdbc:h2:mem:trainerworkload`, user `sa`). |
-| Port already in use | `lsof -ti:8085 \| xargs kill -9` (likewise 8083, 8761, 8161, 61616) |
+| Need the workload service's raw data | Use `mongosh` (section 7) or a MongoDB GUI on `127.0.0.1:27017` with the `MONGO_*` credentials (`authSource=admin`). |
+| Port already in use | `lsof -ti:8085 \| xargs kill -9` (likewise 8083, 8761, 8161, 61616, 27017) |
 | A service stays `starting` / `unhealthy` | `docker compose logs <service> --tail=100` |
