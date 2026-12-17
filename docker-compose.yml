@@ -29,8 +29,10 @@ services:
       # The image splices them into config files with sed: keep them alphanumeric (no / & \ characters).
       ACTIVEMQ_CONNECTION_USER: ${ACTIVEMQ_USERNAME:?ACTIVEMQ_USERNAME must be set in .env}
       ACTIVEMQ_CONNECTION_PASSWORD: ${ACTIVEMQ_PASSWORD:?ACTIVEMQ_PASSWORD must be set in .env}
-      # Web console login (instead of the image's admin/admin)
-      ACTIVEMQ_WEB_USER: ${ACTIVEMQ_USERNAME:?ACTIVEMQ_USERNAME must be set in .env}
+      # Web console and Jolokia login: user "admin" with ACTIVEMQ_PASSWORD (instead of the image's admin/admin).
+      # The user must stay "admin": the image renames it in users.properties but not in groups.properties
+      # (admins=admin), so any other name logs in without the admins role and gets 403 on every page.
+      ACTIVEMQ_WEB_USER: admin
       ACTIVEMQ_WEB_PASSWORD: ${ACTIVEMQ_PASSWORD:?ACTIVEMQ_PASSWORD must be set in .env}
     ports:
       - "127.0.0.1:61616:61616" # OpenWire, loopback only: lets services run outside Compose use the broker
@@ -48,6 +50,53 @@ services:
     networks:
       - gym-crm-network
 
+  mongo:
+    # MongoDB for the trainer-workload-service: one trainer training summary document per trainer
+    # (database trainer_workload, collection trainer_training_summaries; schema, validator and indexes are
+    # created by the service at startup)
+    image: mongo:8.0
+    container_name: gym-crm-mongo
+    environment:
+      # Root user, created on the first start only (empty data volume); used by the workload service.
+      # Keep the password URL-safe: it is embedded in MONGODB_URI.
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USERNAME:?MONGO_USERNAME must be set in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?MONGO_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:27017:27017" # loopback only: lets a locally run workload service or mongosh/Compass connect
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - gym-crm-network
+
+  mongo-express:
+    # Optional web GUI for MongoDB (read-only), not started by default:
+    #   docker compose --profile tools up -d mongo-express   ->  http://localhost:8081
+    # Login: MONGO_USERNAME / MONGO_PASSWORD. Database trainer_workload, collection trainer_training_summaries.
+    image: mongo-express:1.0.2
+    container_name: gym-crm-mongo-express
+    profiles: ["tools"]
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://${MONGO_USERNAME:?MONGO_USERNAME must be set in .env}:${MONGO_PASSWORD:?MONGO_PASSWORD must be set in .env}@mongo:27017/?authSource=admin
+      ME_CONFIG_BASICAUTH: "true"
+      ME_CONFIG_BASICAUTH_USERNAME: ${MONGO_USERNAME:?MONGO_USERNAME must be set in .env}
+      ME_CONFIG_BASICAUTH_PASSWORD: ${MONGO_PASSWORD:?MONGO_PASSWORD must be set in .env}
+      ME_CONFIG_SITE_SESSIONSECRET: ${MONGO_PASSWORD:?MONGO_PASSWORD must be set in .env}
+      # Look, don't touch: hand edits would bypass the service's version check (concurrent updates)
+      ME_CONFIG_OPTIONS_READONLY: "true"
+    ports:
+      - "127.0.0.1:8081:8081" # loopback only
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - gym-crm-network
+
   trainer-workload-service:
     build:
       context: .
@@ -61,12 +110,15 @@ services:
       ACTIVEMQ_BROKER_URL: tcp://activemq:61616
       ACTIVEMQ_USERNAME: ${ACTIVEMQ_USERNAME:?ACTIVEMQ_USERNAME must be set in .env}
       ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD:?ACTIVEMQ_PASSWORD must be set in .env}
+      MONGODB_URI: mongodb://${MONGO_USERNAME:?MONGO_USERNAME must be set in .env}:${MONGO_PASSWORD:?MONGO_PASSWORD must be set in .env}@mongo:27017/trainer_workload?authSource=admin
     ports:
       - "127.0.0.1:8083:8083" # loopback only: internal service; the app reads summaries from it through Eureka
     depends_on:
       eureka-server:
         condition: service_healthy
       activemq:
+        condition: service_healthy
+      mongo:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8083/actuator/health"]
@@ -135,6 +187,7 @@ services:
 volumes:
   postgres_data:
   activemq_data:
+  mongo_data:
 
 networks:
   gym-crm-network:
