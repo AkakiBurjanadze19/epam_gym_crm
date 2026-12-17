@@ -16,6 +16,8 @@
         <module>trainer-workload-service</module>
         <module>gym-crm-main</module>
         <module>gym-crm-common-security</module>
+        <!-- Cucumber integration tests of the running microservices (needs the other modules' jars and Docker) -->
+        <module>gym-crm-integration-tests</module>
     </modules>
 
     <properties>
@@ -30,6 +32,8 @@
         <springdoc.version>2.6.0</springdoc.version>
         <jacoco.version>0.8.13</jacoco.version>
         <mockito.version>5.12.0</mockito.version>
+        <!-- 7.18.x is built against JUnit 5.10, the version Spring Boot 3.3 manages -->
+        <cucumber.version>7.18.1</cucumber.version>
     </properties>
 
     <dependencyManagement>
@@ -48,6 +52,15 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
                 <version>3.3.4</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Cucumber (BDD component and integration tests) -->
+            <dependency>
+                <groupId>io.cucumber</groupId>
+                <artifactId>cucumber-bom</artifactId>
+                <version>${cucumber.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -184,6 +197,12 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.2.5</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
                     <version>3.2.5</version>
                 </plugin>
 
