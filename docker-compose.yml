@@ -29,8 +29,10 @@ services:
       # The image splices them into config files with sed: keep them alphanumeric (no / & \ characters).
       ACTIVEMQ_CONNECTION_USER: ${ACTIVEMQ_USERNAME:?ACTIVEMQ_USERNAME must be set in .env}
       ACTIVEMQ_CONNECTION_PASSWORD: ${ACTIVEMQ_PASSWORD:?ACTIVEMQ_PASSWORD must be set in .env}
-      # Web console login (instead of the image's admin/admin)
-      ACTIVEMQ_WEB_USER: ${ACTIVEMQ_USERNAME:?ACTIVEMQ_USERNAME must be set in .env}
+      # Web console / Jolokia login: admin + ACTIVEMQ_PASSWORD (instead of the image's admin/admin). The user must
+      # stay "admin": the image renames the user in users.properties but leaves groups.properties at admins=admin,
+      # so any other name logs in without a role and gets 403 on every console page and on Jolokia.
+      ACTIVEMQ_WEB_USER: admin
       ACTIVEMQ_WEB_PASSWORD: ${ACTIVEMQ_PASSWORD:?ACTIVEMQ_PASSWORD must be set in .env}
     ports:
       - "127.0.0.1:61616:61616" # OpenWire, loopback only: lets services run outside Compose use the broker
