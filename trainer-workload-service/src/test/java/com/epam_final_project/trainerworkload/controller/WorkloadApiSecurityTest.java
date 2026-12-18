@@ -92,6 +92,16 @@ class WorkloadApiSecurityTest {
     }
 
     @Test
+    void trainerSearch_shouldReturn401_withoutToken_and200_withServiceToken() throws Exception {
+        String search = "/api/trainer-workload/trainers?firstName=Jane&lastName=Trainer";
+        mockMvc.perform(get(search)).andExpect(status().isUnauthorized());
+
+        String serviceToken = jwtService.generateServiceToken("trainer-workload-service");
+        mockMvc.perform(get(search).header("Authorization", bearer(serviceToken)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void yearlyAndYearSummaries_shouldReturn401_withoutToken() throws Exception {
         mockMvc.perform(get(SUMMARY + "/yearly")).andExpect(status().isUnauthorized());
         mockMvc.perform(get(SUMMARY + "/2024")).andExpect(status().isUnauthorized());

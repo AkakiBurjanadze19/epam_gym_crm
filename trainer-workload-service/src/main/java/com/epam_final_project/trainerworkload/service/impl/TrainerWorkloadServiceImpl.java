@@ -191,6 +191,17 @@ public class TrainerWorkloadServiceImpl implements TrainerWorkloadService {
         return getTrainerMonthlySummary(username);
     }
 
+    @Override
+    public List<TrainerMonthlySummaryResponseDto> findTrainersByName(String firstName, String lastName) {
+        List<TrainerMonthlySummaryResponseDto> found = repository
+                .findByTrainerFirstNameAndTrainerLastName(firstName, lastName).stream()
+                .sorted(Comparator.comparing(TrainerTrainingSummary::getTrainerUsername))
+                .map(summary -> toResponse(summary, toYearlyDtos(summary.getYears())))
+                .toList();
+        log.info("[OPERATION] search trainers firstName={} lastName={} -> {} found", firstName, lastName, found.size());
+        return found;
+    }
+
     private static List<YearlySummaryDto> toYearlyDtos(List<YearSummary> years) {
         return years.stream()
                 .sorted(Comparator.comparingInt(YearSummary::getYear))

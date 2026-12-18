@@ -379,6 +379,29 @@ class TrainerWorkloadServiceImplTest {
                 List.of(new YearlySummaryDto(2024, List.of()))), unknown);
     }
 
+    @Test
+    void findTrainersByName_shouldReturnEveryMatch_orderedByUsername_withTheirSummaries() {
+        TrainerTrainingSummary second = TrainerTrainingSummary.newFor("jane.trainer1");
+        second.updateTrainer("Jane", "Trainer", false);
+        when(repository.findByTrainerFirstNameAndTrainerLastName("Jane", "Trainer"))
+                .thenReturn(List.of(second, document(0, 101L, JAN_15, 60)));
+
+        List<TrainerMonthlySummaryResponseDto> found = service.findTrainersByName("Jane", "Trainer");
+
+        assertEquals(List.of(
+                new TrainerMonthlySummaryResponseDto(TRAINER, "Jane", "Trainer", true,
+                        List.of(new YearlySummaryDto(2024, List.of(new MonthlySummaryDto(1, 60))))),
+                new TrainerMonthlySummaryResponseDto("jane.trainer1", "Jane", "Trainer", false, List.of())),
+                found);
+    }
+
+    @Test
+    void findTrainersByName_shouldReturnAnEmptyList_whenNoTrainerHasThatName() {
+        when(repository.findByTrainerFirstNameAndTrainerLastName("No", "Body")).thenReturn(List.of());
+
+        assertEquals(List.of(), service.findTrainersByName("No", "Body"));
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private TrainerTrainingSummary captureCreated() {

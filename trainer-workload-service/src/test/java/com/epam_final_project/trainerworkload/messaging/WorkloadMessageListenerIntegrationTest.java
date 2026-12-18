@@ -396,5 +396,10 @@ class WorkloadMessageListenerIntegrationTest {
         public TrainerMonthlySummaryResponseDto getTrainerYearlySummary(String username) {
             return delegate.getTrainerYearlySummary(username);
         }
+
+        @Override
+        public List<TrainerMonthlySummaryResponseDto> findTrainersByName(String firstName, String lastName) {
+            return delegate.findTrainersByName(firstName, lastName);
+        }
     }
 }

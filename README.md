@@ -139,6 +139,7 @@ whatever the body or path:
 | GET | `/api/trainer-workload/summary/{username}` | All years, grouped by year and month |
 | GET | `/api/trainer-workload/summary/{username}/yearly` | Same data as above (grouped by year) |
 | GET | `/api/trainer-workload/summary/{username}/{year}` | One year (4-digit `year`) |
+| GET | `/api/trainer-workload/trainers?firstName=...&lastName=...` | Every trainer with exactly that first and last name (case-sensitive), each with its full summary, ordered by username; `[]` when none; `400` without either parameter. Uses the index `idx_trainer_first_last_name` |
 
 There is no endpoint that changes workload data (`POST /api/trainer-workload` is `404` with a service
 token): ADD/DELETE notifications arrive over ActiveMQ (section 6).
@@ -338,7 +339,8 @@ validated before that (invalid ones go to the DLQ, section 6).
 docker compose exec mongo mongosh -u "$MONGO_USERNAME" -p "$MONGO_PASSWORD" --authenticationDatabase admin trainer_workload \
   --eval 'db.trainer_training_summaries.find().forEach(printjson); printjson(db.trainer_training_summaries.getIndexes()); printjson(db.getCollectionInfos({name: "trainer_training_summaries"})[0].options)'
 
-# Search by first and last name (uses idx_trainer_first_last_name)
+# Search by first and last name (uses idx_trainer_first_last_name; over REST:
+# GET /api/trainer-workload/trainers?firstName=John&lastName=Smith with a service token)
 docker compose exec mongo mongosh -u "$MONGO_USERNAME" -p "$MONGO_PASSWORD" --authenticationDatabase admin trainer_workload \
   --eval 'db.trainer_training_summaries.find({trainerFirstName: "John", trainerLastName: "Smith"}).explain().queryPlanner.winningPlan'
 ```
@@ -364,6 +366,13 @@ trainings, summary, delete, duplicate / out-of-order / invalid messages sent str
 (Jolokia), and a persistence check across a restart. Import both, select the environment and set
 `amqJmsUser` / `amqPassword` (= `ACTIVEMQ_USERNAME` / `ACTIVEMQ_PASSWORD`). Each folder's description
 says what to look for in the GUI.
+
+`postman/Gym-CRM-NoSQL-Walkthrough.postman_collection.json` (environment
+`postman/Gym-CRM-Local-NoSQL.postman_environment.json`) is a step-by-step walkthrough that also calls the
+workload service directly: its folder script signs a service token from `jwtSecret` (= `JWT_SECRET`).
+It searches trainers by first and last name (including two trainers with the same name), and shows
+summaries, queue statistics and the DLQ as tables in Postman's Visualize tab. Fill in `jwtSecret`,
+`amqUser` and `amqPassword` after importing.
 
 **Logging.** Every workload log line carries the main app's transaction ID (`[trainer-workload-service,<id>]`).
 Each message is one transaction: `[TRANSACTION START] message=... delivery=n transactionId=...` and

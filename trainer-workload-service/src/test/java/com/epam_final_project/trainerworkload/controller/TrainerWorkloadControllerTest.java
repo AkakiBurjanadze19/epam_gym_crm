@@ -134,4 +134,38 @@ class TrainerWorkloadControllerTest {
                 .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries").isArray())
                 .andExpect(jsonPath("$.yearlySummaries[0].monthlySummaries").isEmpty());
     }
+
+    @Test
+    void findTrainersByName_shouldReturn200_withEveryMatch() throws Exception {
+        TrainerMonthlySummaryResponseDto jane = new TrainerMonthlySummaryResponseDto("jane.trainer", "Jane", "Trainer",
+                true, List.of(new YearlySummaryDto(2024, List.of(new MonthlySummaryDto(1, 60)))));
+        TrainerMonthlySummaryResponseDto jane1 = new TrainerMonthlySummaryResponseDto("jane.trainer1", "Jane",
+                "Trainer", false, List.of());
+        when(trainerWorkloadService.findTrainersByName("Jane", "Trainer")).thenReturn(List.of(jane, jane1));
+
+        mockMvc.perform(get("/api/trainer-workload/trainers").param("firstName", "Jane").param("lastName", "Trainer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].trainerUsername").value("jane.trainer"))
+                .andExpect(jsonPath("$[0].yearlySummaries[0].monthlySummaries[0].trainingSummaryDuration").value(60))
+                .andExpect(jsonPath("$[1].trainerUsername").value("jane.trainer1"))
+                .andExpect(jsonPath("$[1].trainerStatus").value(false));
+    }
+
+    @Test
+    void findTrainersByName_shouldReturn200_withAnEmptyList_whenNothingMatches() throws Exception {
+        when(trainerWorkloadService.findTrainersByName("No", "Body")).thenReturn(List.of());
+
+        mockMvc.perform(get("/api/trainer-workload/trainers").param("firstName", "No").param("lastName", "Body"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void findTrainersByName_shouldReturn400_whenANameIsMissing() throws Exception {
+        mockMvc.perform(get("/api/trainer-workload/trainers").param("firstName", "Jane"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/trainer-workload/trainers").param("lastName", "Trainer"))
+                .andExpect(status().isBadRequest());
+    }
 }
