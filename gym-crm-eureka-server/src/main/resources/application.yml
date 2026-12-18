@@ -5,9 +5,6 @@ spring:
   application:
     name: eureka-server
 
-# Credentials for the registry API (/eureka/**) and the dashboard. Required: startup fails when
-# either is blank (see EurekaSecurityConfig). Clients put them in their defaultZone URL, so use
-# URL-safe characters.
 app:
   eureka:
     username: ${EUREKA_USERNAME:}
@@ -30,7 +27,6 @@ management:
         include: health,info
   endpoint:
     health:
-      # /actuator/health is public (Compose health check): status only
       show-details: never
 
 logging:
